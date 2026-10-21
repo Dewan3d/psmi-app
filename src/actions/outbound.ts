@@ -587,15 +587,19 @@ export async function deleteOutboundTransaction(transactionId: string): Promise<
 
   const originalStatus = loc?.type === 'BRANCH' ? 'IN_BRANCH' : 'IN_WAREHOUSE';
 
-  // 4. Revert inventory unit statuses
+  // 4. Revert inventory unit statuses (in chunks of 200 to handle 1,000+ units cleanly)
   if (serials.length > 0) {
-    const { error: updateError } = await supabase
-      .from('inventory_units')
-      .update({ status: originalStatus })
-      .in('serial_number', serials);
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < serials.length; i += CHUNK_SIZE) {
+      const chunk = serials.slice(i, i + CHUNK_SIZE);
+      const { error: updateError } = await supabase
+        .from('inventory_units')
+        .update({ status: originalStatus })
+        .in('serial_number', chunk);
 
-    if (updateError) {
-      return { error: `Failed to revert unit statuses: ${updateError.message}` };
+      if (updateError) {
+        return { error: `Failed to revert unit statuses: ${updateError.message}` };
+      }
     }
   }
 
@@ -665,7 +669,7 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
 
   const serials = (items || []).map((i: any) => i.serial_number);
 
-  // 3. Update inventory units to IN_BRANCH at destination branch
+  // 3. Update inventory units to IN_BRANCH at destination branch (in chunks of 200 to handle 1,000+ units cleanly)
   if (serials.length > 0) {
     const updatePayload: { status: 'IN_BRANCH'; location_id?: string } = {
       status: 'IN_BRANCH',
@@ -674,13 +678,17 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
       updatePayload.location_id = txn.to_location_id;
     }
 
-    const { error: unitsError } = await supabase
-      .from('inventory_units')
-      .update(updatePayload)
-      .in('serial_number', serials);
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < serials.length; i += CHUNK_SIZE) {
+      const chunk = serials.slice(i, i + CHUNK_SIZE);
+      const { error: unitsError } = await supabase
+        .from('inventory_units')
+        .update(updatePayload)
+        .in('serial_number', chunk);
 
-    if (unitsError) {
-      return { error: `Failed to update inventory unit status: ${unitsError.message}` };
+      if (unitsError) {
+        return { error: `Failed to update inventory unit status: ${unitsError.message}` };
+      }
     }
   }
 

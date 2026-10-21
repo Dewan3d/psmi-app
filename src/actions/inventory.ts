@@ -5,7 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
-import { InventoryUnit, StockSummary, UnitStatus } from '@/lib/types/database';
+import { InventoryUnit, StockSummary, UnitStatus, ProductCategory } from '@/lib/types/database';
 
 export async function addUnit(data: {
   serial_number: string;
@@ -352,3 +352,250 @@ export async function getLocationStockCounts(
 
   return { data: counts, pending, error: null };
 }
+
+// ── Get all SKU stock counts grouped by location and status ────────
+export async function getLocationSkuStock(): Promise<{
+  data: { location_id: string; sku: string; status: string; count: number }[];
+  error: string | null;
+}> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from('location_sku_stock_summary')
+    .select('location_id, sku, status, count')
+    .neq('status', 'SOLD');
+
+  if (error) {
+    return { data: [], error: error.message };
+  }
+  return { data: (data as any) || [], error: null };
+}
+
+// ── Export Inventory / Available Stock to Formatted Excel (.xlsx) ──
+export async function exportInventoryXLSX(filters?: {
+  location_id?: string;
+  category?: ProductCategory | 'ALL';
+  search?: string;
+  onlyInStock?: boolean;
+}): Promise<{ base64?: string; filename?: string; error: string | null }> {
+  try {
+    const supabase = await createClient();
+
+    // 1. Fetch all products
+    const { data: products, error: productsError } = await supabase
+      .from('products')
+      .select('sku, model_name, category_badge, is_serialized, low_stock_threshold')
+      .order('model_name', { ascending: true });
+
+    if (productsError) {
+      return { error: productsError.message };
+    }
+
+    // 2. Determine location name if specific location requested
+    let locationName = 'All Locations (Main Warehouse & Branches)';
+    let isSpecificLocation = false;
+    if (filters?.location_id && filters.location_id !== 'ALL') {
+      const { data: loc } = await supabase
+        .from('locations')
+        .select('name, type')
+        .eq('id', filters.location_id)
+        .single();
+      if (loc) {
+        locationName = `${loc.name} (${loc.type === 'BRANCH' ? 'Branch' : 'Warehouse'})`;
+        isSpecificLocation = true;
+      }
+    }
+
+    // 3. Fetch stock counts
+    // For products with serial numbers, include both in warehouse/branch and pending serial!
+    const availableStockBySku = new Map<string, number>();
+
+    if (isSpecificLocation && filters?.location_id) {
+      const { data: locRows, error: locError } = await supabase
+        .from('location_sku_stock_summary')
+        .select('sku, status, count')
+        .eq('location_id', filters.location_id)
+        .neq('status', 'SOLD');
+
+      if (locError) {
+        return { error: locError.message };
+      }
+
+      for (const row of locRows || []) {
+        if (['IN_WAREHOUSE', 'IN_BRANCH', 'PENDING_SERIAL'].includes(row.status)) {
+          const prev = availableStockBySku.get(row.sku) || 0;
+          availableStockBySku.set(row.sku, prev + (Number(row.count) || 0));
+        }
+      }
+    } else {
+      const { data: summaryRows, error: summaryError } = await supabase
+        .from('inventory_stock_summary')
+        .select('sku, status, count')
+        .neq('status', 'SOLD');
+
+      if (summaryError) {
+        return { error: summaryError.message };
+      }
+
+      for (const row of summaryRows || []) {
+        if (['IN_WAREHOUSE', 'IN_BRANCH', 'PENDING_SERIAL'].includes(row.status)) {
+          const prev = availableStockBySku.get(row.sku) || 0;
+          availableStockBySku.set(row.sku, prev + (Number(row.count) || 0));
+        }
+      }
+    }
+
+    // 4. Filter products
+    const query = filters?.search?.trim().toLowerCase();
+    const activeCategory = filters?.category;
+
+    const filtered = (products || []).filter((p) => {
+      if (activeCategory && activeCategory !== 'ALL' && p.category_badge !== activeCategory) {
+        return false;
+      }
+      if (query) {
+        const matchesSku = p.sku.toLowerCase().includes(query);
+        const matchesName = (p.model_name || '').toLowerCase().includes(query);
+        if (!matchesSku && !matchesName) return false;
+      }
+      return true;
+    });
+
+    const formatCategory = (badge: string) => {
+      switch (badge) {
+        case 'POWER_STATION': return 'Power Station';
+        case 'SHS': return 'SHS';
+        case 'ACCESSORIES': return 'Accessories';
+        default: return badge || 'General';
+      }
+    };
+
+    // 5. Build table rows (sorted by available quantity descending, then model name)
+    const tableRows: any[][] = [];
+    let snIndex = 1;
+
+    const sortedProducts = [...filtered].sort((a, b) => {
+      const qtyA = availableStockBySku.get(a.sku) || 0;
+      const qtyB = availableStockBySku.get(b.sku) || 0;
+      if (qtyB !== qtyA) return qtyB - qtyA;
+      return (a.model_name || '').localeCompare(b.model_name || '');
+    });
+
+    for (const prod of sortedProducts) {
+      const qty = availableStockBySku.get(prod.sku) || 0;
+
+      let stockStatus = 'In Stock';
+      if (qty === 0) {
+        stockStatus = 'Out of Stock';
+      } else if (qty <= (prod.low_stock_threshold || 10)) {
+        stockStatus = 'Low Stock';
+      }
+
+      tableRows.push([
+        snIndex++,
+        prod.model_name || '—',
+        prod.sku,
+        formatCategory(prod.category_badge),
+        qty, // Clean unified quantity column without dividing into In Warehouse and Pending Serial
+        locationName,
+        stockStatus,
+      ]);
+    }
+
+    const hasRows = tableRows.length > 0;
+    const rowsToInsert = hasRows
+      ? tableRows
+      : [[1, 'No products found', '—', '—', 0, locationName, 'N/A']];
+
+    // 6. Generate Excel workbook using exceljs
+    const { Workbook } = await import('exceljs');
+    const workbook = new Workbook();
+    workbook.creator = 'PSMI System';
+    workbook.created = new Date();
+
+    const worksheet = workbook.addWorksheet('Available Stock', {
+      views: [{ state: 'frozen', ySplit: 5 }],
+    });
+
+    // Title banner
+    worksheet.mergeCells('A1:G1');
+    worksheet.getCell('A1').value = 'PSMI INVENTORY MANAGEMENT SYSTEM';
+    worksheet.getCell('A1').font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF1E293B' } };
+    worksheet.getCell('A1').alignment = { vertical: 'middle' };
+
+    worksheet.mergeCells('A2:G2');
+    worksheet.getCell('A2').value = `Available Stock Report — ${locationName}`;
+    worksheet.getCell('A2').font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF4338CA' } };
+    worksheet.getCell('A2').alignment = { vertical: 'middle' };
+
+    const exportDateStr = new Date().toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    worksheet.mergeCells('A3:G3');
+    worksheet.getCell('A3').value = `Generated: ${exportDateStr}  |  Total Models/SKUs: ${tableRows.length}  |  *Quantities include all inbounded physical units & pending serials`;
+    worksheet.getCell('A3').font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF64748B' } };
+    worksheet.getCell('A3').alignment = { vertical: 'middle' };
+
+    // Insert Table starting at row 5
+    worksheet.addTable({
+      name: 'AvailableStockTable',
+      ref: 'A5',
+      headerRow: true,
+      totalsRow: hasRows,
+      style: {
+        theme: 'TableStyleMedium9',
+        showRowStripes: true,
+      },
+      columns: [
+        { name: 'S/N', filterButton: true, totalsRowLabel: 'Total' },
+        { name: 'Model / Item Name', filterButton: true },
+        { name: 'SKU', filterButton: true },
+        { name: 'Category', filterButton: true },
+        { name: 'Available Quantity', filterButton: true, totalsRowFunction: 'sum' },
+        { name: 'Location', filterButton: true },
+        { name: 'Stock Status', filterButton: true },
+      ],
+      rows: rowsToInsert,
+    });
+
+    // Formatting
+    const totalRowIndex = 5 + rowsToInsert.length + (hasRows ? 1 : 0);
+    for (let r = 6; r <= totalRowIndex; r++) {
+      worksheet.getCell(`A${r}`).alignment = { horizontal: 'center' };
+      worksheet.getCell(`D${r}`).alignment = { horizontal: 'center' };
+      const qtyCell = worksheet.getCell(`E${r}`);
+      qtyCell.numFmt = '#,##0';
+      qtyCell.alignment = { horizontal: 'right' };
+      worksheet.getCell(`F${r}`).alignment = { horizontal: 'left' };
+      worksheet.getCell(`G${r}`).alignment = { horizontal: 'center' };
+    }
+
+    // Set Column Widths
+    worksheet.columns = [
+      { width: 8 },  // S/N
+      { width: 34 }, // Model / Item Name
+      { width: 28 }, // SKU
+      { width: 18 }, // Category
+      { width: 22 }, // Available Quantity
+      { width: 34 }, // Location
+      { width: 16 }, // Stock Status
+    ];
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const base64 = Buffer.from(buffer).toString('base64');
+
+    const cleanLocSlug = locationName.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase().substring(0, 20);
+    const dateSlug = new Date().toISOString().split('T')[0];
+    const filename = `psmi-available-stock-${cleanLocSlug}-${dateSlug}.xlsx`;
+
+    return { base64, filename, error: null };
+  } catch (err: any) {
+    console.error('Inventory export error:', err);
+    return { error: err?.message || 'Failed to generate inventory Excel export' };
+  }
+}
+

@@ -2241,26 +2241,36 @@ export default function OutboundPage() {
   async function handleConfirmDelivery() {
     if (!deliveryTarget) return;
     setIsDeliveryLoading(true);
-    const res = await markTransferDelivered(deliveryTarget.id);
-    setIsDeliveryLoading(false);
-    if (res.error) {
+    try {
+      const res = await markTransferDelivered(deliveryTarget.id);
+      setIsDeliveryLoading(false);
+      if (res.error) {
+        setDeliveryFeedback({
+          isOpen: true,
+          type: 'error',
+          title: 'Stock Delivery Failed',
+          message: res.error,
+        });
+      } else {
+        const branchName = deliveryTarget.to_name;
+        const tracking = deliveryTarget.tracking_number || deliveryTarget.id;
+        setDeliveryTarget(null);
+        setDeliveryFeedback({
+          isOpen: true,
+          type: 'success',
+          title: 'Stock Delivered Successfully',
+          message: `Dispatch ${tracking} has been marked as Stock Delivered! All ${deliveryTarget.item_count} items are now available in active branch inventory at ${branchName}.`,
+        });
+        await fetchTransactions();
+      }
+    } catch (err: any) {
+      setIsDeliveryLoading(false);
       setDeliveryFeedback({
         isOpen: true,
         type: 'error',
-        title: 'Stock Delivery Failed',
-        message: res.error,
+        title: 'Stock Delivery Error',
+        message: err?.message || 'An unexpected error occurred while delivering stock.',
       });
-    } else {
-      const branchName = deliveryTarget.to_name;
-      const tracking = deliveryTarget.tracking_number || deliveryTarget.id;
-      setDeliveryTarget(null);
-      setDeliveryFeedback({
-        isOpen: true,
-        type: 'success',
-        title: 'Stock Delivered Successfully',
-        message: `Dispatch ${tracking} has been marked as Stock Delivered! All ${deliveryTarget.item_count} items are now available in active branch inventory at ${branchName}.`,
-      });
-      await fetchTransactions();
     }
   }
 
