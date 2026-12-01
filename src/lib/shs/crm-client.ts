@@ -36,17 +36,39 @@ function checkAuthFailure(res: Response, body?: any) {
   if (res.status === 401 || res.status === 403) {
     throw new CrmAuthError(`CRM HTTP ${res.status}: token expired or invalid.`);
   }
-  if (
-    body &&
-    (body.code === 401 ||
-      body.code === 803 ||
-      body.code === 10001 ||
-      body.msgCode === 401 ||
-      body.msgCode === 803 ||
-      body.msgCode === 'UNAUTHORIZED')
-  ) {
+  if (!body || typeof body !== 'object') return;
+
+  const codeStr = String(body.code ?? body.msgCode ?? '').trim().toUpperCase();
+  const msgStr = String(body.message ?? body.msg ?? '').trim();
+  const msgLower = msgStr.toLowerCase();
+
+  const authCodes = new Set([
+    '401',
+    '403',
+    '801',
+    '802',
+    '803',
+    '10001',
+    '40100',
+    'UNAUTHORIZED',
+    'TOKEN_EXPIRED',
+  ]);
+
+  const looksLikeAuthMsg =
+    msgLower.includes('token') ||
+    msgLower.includes('expired') ||
+    msgLower.includes('unauthoriz') ||
+    msgLower.includes('login') ||
+    msgStr.includes('登录') ||
+    msgStr.includes('失效') ||
+    msgStr.includes('过期') ||
+    msgStr.includes('认证');
+
+  if (authCodes.has(codeStr) || (body.data == null && looksLikeAuthMsg)) {
     throw new CrmAuthError(
-      body.message || 'Bluetti CRM session token expired (code 803). Refreshing token is required.'
+      msgStr
+        ? `Bluetti CRM session expired (${codeStr || 'auth'}): ${msgStr}`
+        : `Bluetti CRM session token expired (code ${codeStr || '803'}). Refreshing token is required.`
     );
   }
 }
@@ -167,7 +189,8 @@ export async function fetchCrmAllotmentsPage(
   const body = res.ok ? await res.json() : null;
   checkAuthFailure(res, body);
   if (!res.ok || !body?.data) {
-    throw new Error(`Failed to fetch CRM allotments page (HTTP ${res.status})`);
+    const detail = body ? ` [code=${body.code ?? body.msgCode ?? 'none'} msg=${body.message ?? body.msg ?? 'none'}]` : '';
+    throw new Error(`Failed to fetch CRM allotments page (HTTP ${res.status})${detail}`);
   }
 
   const content: any[] = body.data.content || [];
