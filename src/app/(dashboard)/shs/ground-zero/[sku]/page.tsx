@@ -11,7 +11,7 @@
 // 4. Clean "Done" state with "Next Flagged SKU" or "Stop"
 // ============================================================
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import Link from 'next/link';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import {
@@ -36,7 +36,7 @@ import {
   type VerifyClassificationResult,
 } from '@/actions/shs/ground-zero';
 
-export default function VerifySkuPage() {
+function VerifySkuPageInner() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -591,5 +591,14 @@ export default function VerifySkuPage() {
         }}
       />
     </div>
+  );
+}
+
+
+export default function VerifySkuPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading SKU verification...</div>}>
+      <VerifySkuPageInner />
+    </Suspense>
   );
 }

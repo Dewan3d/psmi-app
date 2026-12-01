@@ -12,7 +12,7 @@
 //   + Incoming Dispatched Shipments & Claiming Receipts
 // ============================================================
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -94,7 +94,7 @@ function parseSerialLines(raw: string) {
   return { valid, ignoredDuplicates, ignoredPaygo };
 }
 
-export default function BranchScanPage() {
+function BranchScanPageInner() {
   const searchParams = useSearchParams();
   const { isAdmin } = useUser();
 
@@ -1583,5 +1583,14 @@ export default function BranchScanPage() {
         }}
       />
     </div>
+  );
+}
+
+
+export default function BranchScanPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading scanner...</div>}>
+      <BranchScanPageInner />
+    </Suspense>
   );
 }
