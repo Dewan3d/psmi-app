@@ -46,6 +46,15 @@ export async function updateSession(request: NextRequest) {
 
   const isAuthenticated = !!user;
 
+  // Allow cron/bearer-authenticated SHS API endpoints to handle their own CRON_SECRET auth
+  const isCronApiRoute =
+    request.nextUrl.pathname.startsWith('/api/shs/auto-sync') ||
+    request.nextUrl.pathname.startsWith('/api/shs/token');
+
+  if (isCronApiRoute) {
+    return supabaseResponse;
+  }
+
   // If no user and not on an auth page, redirect to login
   const isAuthPage =
     request.nextUrl.pathname.startsWith('/login') ||
