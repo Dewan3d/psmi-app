@@ -208,7 +208,7 @@ export async function getStockSummary(): Promise<{
   // Get all products
   const { data: products, error: productsError } = await supabase
     .from('products')
-    .select('sku, model_name, category_badge');
+    .select('sku, model_name, category_badge, image_url');
 
   if (productsError) {
     return { data: [], error: productsError.message };
@@ -232,6 +232,7 @@ export async function getStockSummary(): Promise<{
       sku: product.sku,
       model_name: product.model_name,
       category_badge: product.category_badge || 'POWER_STATION',
+      image_url: product.image_url || null,
       total: 0,
       in_warehouse: 0,
       reserved: 0,

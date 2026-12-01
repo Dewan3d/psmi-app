@@ -479,9 +479,21 @@ export default function InventoryCatalogueClient({
                       >
                         <td className="p-4">
                           <div className="flex items-center gap-3">
-                            <div className="p-2 bg-indigo-50 rounded-lg text-indigo-600">
-                              <Boxes className="w-4 h-4" />
-                            </div>
+                            {item.image_url ? (
+                              <div className="w-10 h-10 rounded-xl bg-slate-50 border border-slate-200/80 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                                <img
+                                  src={item.image_url}
+                                  alt={item.model_name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-contain"
+                                />
+                              </div>
+                            ) : (
+                              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                                <Boxes className="w-4 h-4" />
+                              </div>
+                            )}
                             <div>
                               <Link
                                 href={`/inventory/${encodeURIComponent(item.sku)}`}

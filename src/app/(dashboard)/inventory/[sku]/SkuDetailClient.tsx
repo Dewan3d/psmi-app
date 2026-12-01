@@ -432,8 +432,10 @@ export default function SkuDetailClient({
                 <img
                   src={product.image_url}
                   alt={product.model_name}
+                  loading="eager"
+                  decoding="async"
                   onError={() => setImageLoadError(true)}
-                  className="w-full h-full object-contain max-h-[220px]"
+                  className="w-full h-full object-contain max-h-[260px] drop-shadow-sm"
                 />
               ) : (
                 /* Fallback SVG Illustration */

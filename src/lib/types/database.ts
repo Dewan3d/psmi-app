@@ -191,6 +191,7 @@ export interface StockSummary {
   model_name: string;
   category_badge: ProductCategory;
   model_group?: string | null;
+  image_url?: string | null;
   total: number;
   in_warehouse: number;
   reserved: number;
