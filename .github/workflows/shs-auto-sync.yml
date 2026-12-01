@@ -9,43 +9,10 @@ jobs:
   trigger-sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Call PSMI /api/shs/auto-sync
-        id: sync1
+      - name: Trigger Self-Healing PSMI /api/shs/auto-sync
         run: |
-          HTTP_CODE=$(curl -s -o sync_response.json -w "%{http_code}" -X POST \
+          BASE_URL="${{ secrets.PSMI_APP_URL }}"
+          BASE_URL="${BASE_URL%/}"
+          curl --fail-with-body -sS --max-time 55 -X POST \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ secrets.PSMI_APP_URL }}/api/shs/auto-sync?batchSize=50&detailLimit=25")
-          cat sync_response.json
-          echo "http_code=$HTTP_CODE" >> "$GITHUB_OUTPUT"
-          if [ "$HTTP_CODE" -ne 200 ] && [ "$HTTP_CODE" -ne 401 ]; then
-            exit 1
-          fi
-
-      - name: Checkout repo (only if CRM token expired)
-        if: steps.sync1.outputs.http_code == '401'
-        uses: actions/checkout@v4
-
-      - name: Setup Python & Playwright (only if CRM token expired)
-        if: steps.sync1.outputs.http_code == '401'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Refresh Bluetti CRM Token
-        if: steps.sync1.outputs.http_code == '401'
-        env:
-          CRM_EMAIL: ${{ secrets.CRM_EMAIL }}
-          CRM_PASSWORD: ${{ secrets.CRM_PASSWORD }}
-          PSMI_APP_URL: ${{ secrets.PSMI_APP_URL }}
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: |
-          pip install playwright httpx
-          python -m playwright install chromium
-          python scripts/refresh-crm-token.py
-
-      - name: Retry PSMI /api/shs/auto-sync with fresh token
-        if: steps.sync1.outputs.http_code == '401'
-        run: |
-          curl --fail-with-body -X POST \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ secrets.PSMI_APP_URL }}/api/shs/auto-sync?batchSize=50&detailLimit=25"
+            "${BASE_URL}/api/shs/auto-sync?batchSize=50&detailLimit=25"

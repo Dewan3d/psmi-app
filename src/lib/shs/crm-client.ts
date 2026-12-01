@@ -2,12 +2,108 @@
 // Bluetti CRM API Client (Native Next.js fetch — Vercel-Safe)
 // ============================================================
 
+import crypto from 'crypto';
+
+const CRM_APP_KEY = '17C10D66B85BCB6F56D587FAA5B';
+const SSO_AUTH_URL =
+  `https://ssopry.bluettipower.com/auth?app=${CRM_APP_KEY}&redirect=https%3A%2F%2Fmgt.bluettipower.com%2F%23%2Flogin`;
+const SSO_TOKEN_URL = 'https://ssopry.bluettipower.com/token';
+
 const CRM_BASE = 'https://gwpry.bluettipower.com/api/blugohire';
 const DETAIL_API_ENDPOINT = `${CRM_BASE}/repertory/allot/detail`;
 const ALLOT_PAGE_ENDPOINT = `${CRM_BASE}/repertory/allot/page`;
 const SALES_PAGE_ENDPOINT = `${CRM_BASE}/order/page`;
 const AFTERSALES_PAGE_ENDPOINT = `${CRM_BASE}/afterSalesManage/page`;
 const STAFF_PAGE_ENDPOINT = `${CRM_BASE}/userCustomer/page`;
+
+/**
+ * Pure-HTTP 2-step Bluetti SSO login (Vercel-safe, zero browser/Playwright).
+ * 1. POST ssopry.bluettipower.com/auth with SHA-256(password) -> 302 Location (jwtalias & jwtmask)
+ * 2. GET  ssopry.bluettipower.com/token with jwtalias & jwtmask headers -> fresh Bearer token
+ */
+export async function loginToBluettiCrm(email: string, password: string): Promise<string> {
+  const cleanEmail = email.trim();
+  const cleanPwd = password.trim();
+  if (!cleanEmail || !cleanPwd) {
+    throw new CrmAuthError('CRM_EMAIL and CRM_PASSWORD must be configured for automatic login.');
+  }
+
+  const encryptedpwd = crypto
+    .createHash('sha256')
+    .update(cleanPwd, 'utf8')
+    .digest('hex')
+    .toUpperCase();
+
+  const formBody = new URLSearchParams({
+    authType: 'ACCOUNT',
+    encryptedpwd,
+    phoneCountry: '',
+    username: cleanEmail,
+    accountpwd: cleanPwd,
+  });
+
+  const authRes = await fetch(SSO_AUTH_URL, {
+    method: 'POST',
+    redirect: 'manual',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: 'https://ssopry.bluettipower.com',
+      referer: SSO_AUTH_URL,
+      'user-agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    },
+    body: formBody.toString(),
+  });
+
+  const location = authRes.headers.get('location') || '';
+  const aliasMatch = location.match(/jwtalias=([^&]+)/);
+  const maskMatch = location.match(/jwtmask=([^&]+)/);
+  if (!aliasMatch || !maskMatch) {
+    throw new CrmAuthError(
+      `Bluetti SSO login failed (HTTP ${authRes.status}): verify CRM_EMAIL and CRM_PASSWORD.`
+    );
+  }
+
+  const jwtalias = aliasMatch[1];
+  const jwtmask = maskMatch[1];
+
+  // Collect JSESSIONID cookie if returned
+  const rawSetCookie = authRes.headers.get('set-cookie') || '';
+  const jsessionMatch = rawSetCookie.match(/JSESSIONID=[^;]+/);
+
+  const tokenHeaders: Record<string, string> = {
+    'x-app-key': CRM_APP_KEY,
+    'x-os': 'web',
+    jwtalias,
+    jwtmask,
+    referer: 'https://mgt.bluettipower.com/',
+    accept: 'application/json, text/plain, */*',
+    'user-agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  };
+  if (jsessionMatch) {
+    tokenHeaders.cookie = jsessionMatch[0];
+  }
+
+  const tokenRes = await fetch(SSO_TOKEN_URL, {
+    method: 'GET',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+    headers: tokenHeaders,
+  });
+
+  const tokenBody = tokenRes.ok ? await tokenRes.json() : null;
+  const freshToken = String(tokenBody?.data?.token || '').trim();
+  if (!freshToken) {
+    throw new CrmAuthError(
+      `Bluetti SSO token exchange failed (HTTP ${tokenRes.status}, code=${tokenBody?.code ?? 'none'}).`
+    );
+  }
+
+  return freshToken;
+}
 
 function buildCrmHeaders(token: string, jsonBody = false): Record<string, string> {
   const headers: Record<string, string> = {
@@ -48,6 +144,8 @@ function checkAuthFailure(res: Response, body?: any) {
     '801',
     '802',
     '803',
+    '804',
+    '805',
     '10001',
     '40100',
     'UNAUTHORIZED',

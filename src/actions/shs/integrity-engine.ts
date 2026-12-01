@@ -6,7 +6,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getScrAssignedBranch, logAuditEvent } from '@/lib/auth/require-access';
-import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
+import { normalizeShsBranchName, resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
 import type {
   BranchStockSummary,
   BranchCustodyInspectorData,
@@ -117,8 +117,55 @@ export async function getBranchSummaries(): Promise<BranchStockSummary[]> {
       data.branch_staff_holding || {};
     const branchStaffRoles: Record<string, Record<string, 'SCR' | 'TSE' | 'DSA' | 'TRANSIT'>> =
       data.branch_staff_roles || {};
-    const salesByBranch: Record<string, { total: number; last30: number }> =
-      data.sales_by_branch || {};
+    const salesByBranch: Record<string, { total: number; last30: number }> = {
+      ...(data.sales_by_branch || {}),
+    };
+
+    // Overlay LIVE 30-day paid sales directly from Supabase `shs_sales`
+    // (on Vercel the static JSON snapshot is read-only, so live sales must come from Supabase)
+    try {
+      const admin = createAdminClient();
+      const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const live30ByNorm = new Map<string, { canonical: string; count: number }>();
+
+      const sPageSize = 1000;
+      for (let from = 0; ; from += sPageSize) {
+        const { data: recentSales, error: salesErr } = await admin
+          .from('shs_sales')
+          .select('branch, order_date, amount_paid')
+          .gte('order_date', thirtyDaysAgoIso)
+          .gt('amount_paid', 0)
+          .range(from, from + sPageSize - 1);
+        if (salesErr || !recentSales || recentSales.length === 0) break;
+        for (const s of recentSales) {
+          const canon = normalizeShsBranchName(s.branch, s.order_date);
+          if (!canon || canon === 'Other') continue;
+          const key = canon.toLowerCase();
+          const prev = live30ByNorm.get(key);
+          if (prev) prev.count += 1;
+          else live30ByNorm.set(key, { canonical: canon, count: 1 });
+        }
+        if (recentSales.length < sPageSize) break;
+      }
+
+      if (live30ByNorm.size > 0) {
+        const existingKeyMap = new Map<string, string>();
+        for (const k of [...Object.keys(branchHolding), ...Object.keys(salesByBranch)]) {
+          existingKeyMap.set(k.toLowerCase(), k);
+        }
+        for (const [normKey, info] of live30ByNorm.entries()) {
+          const targetKey = existingKeyMap.get(normKey) || info.canonical;
+          const prev = salesByBranch[targetKey] || { total: 0, last30: 0 };
+          const delta = Math.max(0, info.count - (prev.last30 || 0));
+          salesByBranch[targetKey] = {
+            total: (prev.total || 0) + delta,
+            last30: info.count,
+          };
+        }
+      }
+    } catch {
+      // Fall back cleanly to static snapshot if Supabase query fails
+    }
 
     const allBranchNames = Array.from(
       new Set([...Object.keys(branchHolding), ...Object.keys(salesByBranch)])

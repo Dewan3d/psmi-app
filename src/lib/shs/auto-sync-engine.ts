@@ -18,6 +18,7 @@ import {
   fetchCrmOrderDetail,
   fetchCrmSalesPage,
   fetchCrmStaffList,
+  loginToBluettiCrm,
 } from '@/lib/shs/crm-client';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 
@@ -46,6 +47,7 @@ function parseIsoOrNow(raw?: string | null): string {
 export interface AutoSyncSummary {
   success: boolean;
   needsTokenRefresh?: boolean;
+  tokenAutoRefreshed?: boolean;
   error?: string;
   staff: { fetched: number; upserted: number; upgradesFlagged: number };
   transfers: { fetched: number; upserted: number; stagedHqOutbounds: number };
@@ -67,6 +69,37 @@ async function getCrmToken(admin: ReturnType<typeof createAdminClient>): Promise
 
   const envToken = process.env.CRM_BEARER_TOKEN?.trim();
   return envToken || null;
+}
+
+async function autoRefreshCrmToken(
+  admin: ReturnType<typeof createAdminClient>
+): Promise<string | null> {
+  let email = process.env.CRM_EMAIL?.trim() || '';
+  let password = process.env.CRM_PASSWORD?.trim() || '';
+
+  if (!email || !password) {
+    const { data: rows } = await admin
+      .from('shs_config')
+      .select('key, value')
+      .in('key', ['crm_email', 'crm_password']);
+    for (const r of rows || []) {
+      if (r.key === 'crm_email' && !email) email = String(r.value || '').trim();
+      if (r.key === 'crm_password' && !password) password = String(r.value || '').trim();
+    }
+  }
+
+  if (!email || !password) return null;
+
+  const freshToken = await loginToBluettiCrm(email, password);
+  await admin.from('shs_config').upsert(
+    {
+      key: 'crm_bearer_token',
+      value: freshToken,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'key' }
+  );
+  return freshToken;
 }
 
 async function updateSyncState(
@@ -99,9 +132,82 @@ export async function runShsAutoSync(opts?: {
   includeStaff?: boolean;
 }): Promise<AutoSyncSummary> {
   const admin = createAdminClient();
+  const ranAt = new Date().toISOString();
+
+  let token = await getCrmToken(admin);
+  let tokenAutoRefreshed = false;
+
+  if (!token) {
+    try {
+      token = await autoRefreshCrmToken(admin);
+      if (token) tokenAutoRefreshed = true;
+    } catch (loginErr: any) {
+      return {
+        success: false,
+        needsTokenRefresh: true,
+        error: loginErr?.message || 'Automatic Bluetti CRM login failed.',
+        staff: { fetched: 0, upserted: 0, upgradesFlagged: 0 },
+        transfers: { fetched: 0, upserted: 0, stagedHqOutbounds: 0 },
+        details: { processed: 0, itemsInserted: 0 },
+        sales: { fetched: 0, upserted: 0 },
+        aftersales: { fetched: 0, upserted: 0 },
+        ranAt,
+      };
+    }
+  }
+
+  if (!token) {
+    return {
+      success: false,
+      needsTokenRefresh: true,
+      error:
+        'No Bluetti CRM token or CRM_EMAIL/CRM_PASSWORD configured. Add CRM_EMAIL and CRM_PASSWORD in Vercel Env Vars for automatic self-healing login.',
+      staff: { fetched: 0, upserted: 0, upgradesFlagged: 0 },
+      transfers: { fetched: 0, upserted: 0, stagedHqOutbounds: 0 },
+      details: { processed: 0, itemsInserted: 0 },
+      sales: { fetched: 0, upserted: 0 },
+      aftersales: { fetched: 0, upserted: 0 },
+      ranAt,
+    };
+  }
+
+  const firstAttempt = await runShsAutoSyncWithToken(admin, token, ranAt, opts);
+  if (firstAttempt.success || !firstAttempt.needsTokenRefresh || tokenAutoRefreshed) {
+    return { ...firstAttempt, tokenAutoRefreshed };
+  }
+
+  // Self-heal: Bluetti dropped session (e.g. 805 / 803 / 401) -> pure-HTTP login & retry once!
+  try {
+    const freshToken = await autoRefreshCrmToken(admin);
+    if (!freshToken) {
+      return firstAttempt;
+    }
+    const retryAttempt = await runShsAutoSyncWithToken(admin, freshToken, ranAt, opts);
+    return { ...retryAttempt, tokenAutoRefreshed: true };
+  } catch (loginErr: any) {
+    const msg = loginErr?.message || firstAttempt.error || 'Automatic CRM token refresh failed.';
+    await updateSyncState(admin, 'transfers', 'ERROR', msg, 0);
+    return {
+      ...firstAttempt,
+      success: false,
+      needsTokenRefresh: true,
+      error: msg,
+    };
+  }
+}
+
+async function runShsAutoSyncWithToken(
+  admin: ReturnType<typeof createAdminClient>,
+  token: string,
+  ranAt: string,
+  opts?: {
+    batchSize?: number;
+    detailLimit?: number;
+    includeStaff?: boolean;
+  }
+): Promise<AutoSyncSummary> {
   const batchSize = Math.min(Math.max(opts?.batchSize ?? 50, 10), 100);
   const detailLimit = Math.min(Math.max(opts?.detailLimit ?? 25, 5), 50);
-  const ranAt = new Date().toISOString();
 
   const summary: AutoSyncSummary = {
     success: false,
@@ -112,14 +218,6 @@ export async function runShsAutoSync(opts?: {
     aftersales: { fetched: 0, upserted: 0 },
     ranAt,
   };
-
-  const token = await getCrmToken(admin);
-  if (!token) {
-    summary.needsTokenRefresh = true;
-    summary.error =
-      'No Bluetti CRM Bearer token found in shs_config (crm_bearer_token) or CRM_BEARER_TOKEN env var.';
-    return summary;
-  }
 
   try {
     // Helper to load ALL shs_staff_roster rows (bypassing Supabase's 1,000-row default limit)
