@@ -41,7 +41,7 @@ import {
 import Link from 'next/link';
 import { createProduct, updateProduct, deleteProduct, listProducts, bulkUpdatePrices } from '@/actions/products';
 import { createLocation, updateLocation, listLocations } from '@/actions/locations';
-import { listUsers, updateUserRole, assignUserLocation, inviteUser, approveUser, rejectUser } from '@/actions/users';
+import { listUsers, updateUserRole, assignUserLocation, updateUserRoleAndLocation, inviteUser, approveUser, rejectUser } from '@/actions/users';
 import { getSession } from '@/actions/auth';
 import { listInboundTransactions, deleteInboundTransaction } from '@/actions/inbound';
 import { UserRole, ProductCategory } from '@/lib/types/database';
@@ -1476,6 +1476,32 @@ function UserSection({
     currentPage * ITEMS_PER_PAGE
   );
 
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editUserRole, setEditUserRole] = useState<UserRole>('SCR');
+  const [editUserLocation, setEditUserLocation] = useState<string>('');
+
+  async function handleSaveActiveUser(u: UserProfile) {
+    setProcessingUserId(u.id);
+    setError(null);
+    setSuccess(null);
+
+    const res = await updateUserRoleAndLocation({
+      user_id: u.id,
+      role: editUserRole,
+      location_id: editUserLocation || null,
+    });
+
+    setProcessingUserId(null);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+
+    setEditingUserId(null);
+    setSuccess(`Updated ${u.full_name} to ${editUserRole.replace('_', ' ')}.`);
+    await loadUsers();
+  }
+
   // ── Approval Handler ──────────────────────────────────────────
   async function handleApprove(u: UserProfile) {
     const formState = pendingFormStates[u.id] || {
@@ -1702,6 +1728,7 @@ function UserSection({
                   className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                 >
                   <option value="VIEWER">Viewer (Read Only)</option>
+                  <option value="SCR">SCR (Branch Stock Rep)</option>
                   <option value="ADMIN">Admin (Full Control)</option>
                   <option value="WAREHOUSE_MANAGER">Warehouse Manager</option>
                   <option value="BRANCH_STAFF">Branch Staff</option>
@@ -1709,6 +1736,8 @@ function UserSection({
                 <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                   {inviteRole === 'ADMIN'
                     ? '🛡️ Full access: SKU cataloguing, locations, user permissions, audit logs.'
+                    : inviteRole === 'SCR'
+                    ? '📱 SCR (Branch Stock Rep): Scoped strictly to their assigned branch for /scan, Verify Mode & branch stock.'
                     : inviteRole === 'VIEWER'
                     ? '👁️ Viewer: Read-only access to view stock, sales, inbound, and outbound operations.'
                     : inviteRole === 'WAREHOUSE_MANAGER'
@@ -1842,6 +1871,7 @@ function UserSection({
                           }
                           className="w-full px-3 py-2 text-xs font-medium border border-slate-200 rounded-xl bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                         >
+                          <option value="SCR">SCR (Branch Stock Rep)</option>
                           <option value="BRANCH_STAFF">Branch Staff</option>
                           <option value="WAREHOUSE_MANAGER">Warehouse Manager</option>
                           <option value="VIEWER">Viewer (Read Only)</option>
@@ -1850,6 +1880,8 @@ function UserSection({
                         <p className="text-[10px] text-slate-500 mt-1 leading-snug">
                           {currentForm.role === 'ADMIN'
                             ? '🛡️ Full access: SKU catalogue, locations, user permissions, audit logs.'
+                            : currentForm.role === 'SCR'
+                            ? '📱 SCR (Branch Stock Rep): Must be assigned to a branch; scoped strictly to that branch.'
                             : currentForm.role === 'WAREHOUSE_MANAGER'
                             ? '📦 Operations: Inbound receiving, serial uploads, outbound transits.'
                             : currentForm.role === 'VIEWER'
@@ -1974,19 +2006,82 @@ function UserSection({
                     </div>
                   </div>
 
-                  <span
-                    className={`text-xs font-semibold rounded-full px-2.5 py-0.5 ${
-                      u.role === 'ADMIN'
-                        ? 'bg-red-50 text-red-600 border border-red-100'
-                        : u.role === 'VIEWER'
-                        ? 'bg-blue-50 text-blue-600 border border-blue-100'
-                        : u.role === 'WAREHOUSE_MANAGER'
-                        ? 'bg-indigo-50 text-indigo-600 border border-indigo-100'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    }`}
-                  >
-                    {u.role === 'VIEWER' ? 'VIEWER' : u.role?.replace('_', ' ')}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {editingUserId === u.id ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={editUserRole}
+                          onChange={(e) => setEditUserRole(e.target.value as UserRole)}
+                          className="text-xs px-2 py-1 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="SCR">SCR</option>
+                          <option value="BRANCH_STAFF">Branch Staff</option>
+                          <option value="WAREHOUSE_MANAGER">Warehouse Manager</option>
+                          <option value="VIEWER">Viewer</option>
+                          <option value="ADMIN">Admin</option>
+                        </select>
+                        <select
+                          value={editUserLocation}
+                          onChange={(e) => setEditUserLocation(e.target.value)}
+                          className="text-xs px-2 py-1 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">No branch</option>
+                          {locations.map((loc) => (
+                            <option key={loc.id} value={loc.id}>
+                              {loc.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={processingUserId === u.id}
+                          onClick={() => handleSaveActiveUser(u)}
+                          className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingUserId(null)}
+                          className="px-2 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span
+                          className={`text-xs font-semibold rounded-full px-2.5 py-0.5 ${
+                            u.role === 'ADMIN'
+                              ? 'bg-red-50 text-red-600 border border-red-100'
+                              : u.role === 'SCR'
+                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                              : u.role === 'VIEWER'
+                              ? 'bg-blue-50 text-blue-600 border border-blue-100'
+                              : u.role === 'WAREHOUSE_MANAGER'
+                              ? 'bg-indigo-50 text-indigo-600 border border-indigo-100'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          }`}
+                        >
+                          {u.role === 'VIEWER' ? 'VIEWER' : u.role?.replace('_', ' ')}
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingUserId(u.id);
+                              setEditUserRole((u.role as UserRole) || 'BRANCH_STAFF');
+                              setEditUserLocation(u.location_id || '');
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
+                            title="Edit Role & Branch"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               ))
             )}

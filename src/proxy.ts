@@ -20,6 +20,6 @@ export const config = {
      * - favicon.ico (favicon file)
      * - public folder assets
      */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|api/shs/auto-sync|api/shs/token|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

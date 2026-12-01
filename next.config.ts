@@ -28,10 +28,13 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ['*.trycloudflare.com', '*.devtunnels.ms'],
+
   // Allow larger file uploads via Server Actions (default is 1MB)
   experimental: {
     serverActions: {
       bodySizeLimit: '10mb',
+      allowedOrigins: ['localhost:3000', '*.trycloudflare.com', '*.devtunnels.ms'],
     },
   },
 

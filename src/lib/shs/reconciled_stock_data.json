@@ -1,0 +1,1127 @@
+{
+  "ledger_version": 3,
+  "branch_holding": {
+    "BADAGRY": 41,
+    "IBADAN": 92,
+    "Sango ota": 81,
+    "ABEOKUTA": 142,
+    "Ikorodu": 78,
+    "Oyo": 5,
+    "Lagos HQ": 53,
+    "ILORIN": 274,
+    "Ogbomoso": 119,
+    "Offa": 75,
+    "EKITI": 178,
+    "Maraba": 691,
+    "Lafia": 88,
+    "Akwanga": 64,
+    "Suleja": 121,
+    "KEFFI": 41,
+    "SABO": 53,
+    "BENIN": 313,
+    "Auchi Okpella": 48,
+    "Uromi": 44,
+    "Abule-Egba": 86,
+    "Ijebu ode": 107,
+    "Ore": 124,
+    "MAKURDI": 69,
+    "AYINGBA": 36,
+    "Gwagwalada": 55,
+    "Ondo Town": 135,
+    "Akure": 141,
+    "Saki": 1,
+    "SAGAMU": 55,
+    "Osogbo": 6,
+    "Other": 0,
+    "Badagry": 0,
+    "Ekiti": 0,
+    "NASARAWA": 0,
+    "Abeokuta": 0,
+    "Otukpo": 0,
+    "Kafanchan": 0,
+    "Olodo": 0
+  },
+  "branch_role_holding": {
+    "BADAGRY": {
+      "scr": 20,
+      "tse": 10,
+      "dsa": 11,
+      "transit": 0
+    },
+    "IBADAN": {
+      "scr": 18,
+      "tse": 42,
+      "dsa": 32,
+      "transit": 0
+    },
+    "Sango ota": {
+      "scr": 73,
+      "tse": 2,
+      "dsa": 6,
+      "transit": 0
+    },
+    "ABEOKUTA": {
+      "scr": 123,
+      "tse": 6,
+      "dsa": 13,
+      "transit": 0
+    },
+    "Ikorodu": {
+      "scr": 75,
+      "tse": 1,
+      "dsa": 2,
+      "transit": 0
+    },
+    "Oyo": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 5,
+      "transit": 0
+    },
+    "Lagos HQ": {
+      "scr": 53,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "ILORIN": {
+      "scr": 148,
+      "tse": 116,
+      "dsa": 10,
+      "transit": 0
+    },
+    "Ogbomoso": {
+      "scr": 104,
+      "tse": 1,
+      "dsa": 14,
+      "transit": 0
+    },
+    "Offa": {
+      "scr": 65,
+      "tse": 0,
+      "dsa": 10,
+      "transit": 0
+    },
+    "EKITI": {
+      "scr": 172,
+      "tse": 3,
+      "dsa": 3,
+      "transit": 0
+    },
+    "Maraba": {
+      "scr": 669,
+      "tse": 10,
+      "dsa": 12,
+      "transit": 0
+    },
+    "Lafia": {
+      "scr": 72,
+      "tse": 12,
+      "dsa": 4,
+      "transit": 0
+    },
+    "Akwanga": {
+      "scr": 33,
+      "tse": 15,
+      "dsa": 16,
+      "transit": 0
+    },
+    "Suleja": {
+      "scr": 77,
+      "tse": 37,
+      "dsa": 7,
+      "transit": 0
+    },
+    "KEFFI": {
+      "scr": 20,
+      "tse": 8,
+      "dsa": 13,
+      "transit": 0
+    },
+    "SABO": {
+      "scr": 51,
+      "tse": 1,
+      "dsa": 1,
+      "transit": 0
+    },
+    "BENIN": {
+      "scr": 290,
+      "tse": 15,
+      "dsa": 8,
+      "transit": 0
+    },
+    "Auchi Okpella": {
+      "scr": 46,
+      "tse": 0,
+      "dsa": 2,
+      "transit": 0
+    },
+    "Uromi": {
+      "scr": 26,
+      "tse": 13,
+      "dsa": 5,
+      "transit": 0
+    },
+    "Abule-Egba": {
+      "scr": 82,
+      "tse": 1,
+      "dsa": 3,
+      "transit": 0
+    },
+    "Ijebu ode": {
+      "scr": 94,
+      "tse": 2,
+      "dsa": 11,
+      "transit": 0
+    },
+    "Ore": {
+      "scr": 86,
+      "tse": 31,
+      "dsa": 7,
+      "transit": 0
+    },
+    "MAKURDI": {
+      "scr": 48,
+      "tse": 10,
+      "dsa": 11,
+      "transit": 0
+    },
+    "AYINGBA": {
+      "scr": 31,
+      "tse": 0,
+      "dsa": 5,
+      "transit": 0
+    },
+    "Gwagwalada": {
+      "scr": 50,
+      "tse": 2,
+      "dsa": 3,
+      "transit": 0
+    },
+    "Ondo Town": {
+      "scr": 135,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Akure": {
+      "scr": 135,
+      "tse": 0,
+      "dsa": 6,
+      "transit": 0
+    },
+    "Saki": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 1,
+      "transit": 0
+    },
+    "SAGAMU": {
+      "scr": 55,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Osogbo": {
+      "scr": 1,
+      "tse": 1,
+      "dsa": 4,
+      "transit": 0
+    },
+    "Other": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Badagry": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Ekiti": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "NASARAWA": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Abeokuta": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0,
+      "transit": 0
+    },
+    "Otukpo": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0
+    },
+    "Kafanchan": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0
+    },
+    "Olodo": {
+      "scr": 0,
+      "tse": 0,
+      "dsa": 0
+    }
+  },
+  "branch_parts": {
+    "BADAGRY": 47,
+    "IBADAN": 177,
+    "Sango ota": 86,
+    "ABEOKUTA": 132,
+    "Ikorodu": 143,
+    "Oyo": 13,
+    "Lagos HQ": 3,
+    "ILORIN": 548,
+    "Ogbomoso": 96,
+    "Offa": 65,
+    "EKITI": 250,
+    "Maraba": 985,
+    "Lafia": 231,
+    "Akwanga": 59,
+    "Suleja": 115,
+    "KEFFI": 119,
+    "SABO": 118,
+    "BENIN": 707,
+    "Auchi Okpella": 77,
+    "Uromi": 61,
+    "Abule-Egba": 112,
+    "Ijebu ode": 133,
+    "Ore": 150,
+    "MAKURDI": 107,
+    "AYINGBA": 215,
+    "Gwagwalada": 85,
+    "Ondo Town": 189,
+    "Akure": 179,
+    "Saki": 3,
+    "SAGAMU": 105,
+    "Osogbo": 9,
+    "Other": 2,
+    "Badagry": 0,
+    "Ekiti": 2,
+    "NASARAWA": 8,
+    "Abeokuta": 0,
+    "Otukpo": 0,
+    "Kafanchan": 0,
+    "Olodo": 0
+  },
+  "branch_staff_holding": {
+    "BADAGRY": {
+      "Ayodele Ashogbon": 2,
+      "OSAMUDIAMEN CELESTINE ENUOSAGERE": 1,
+      "bamgbose asifat ajibola": 1,
+      "Jonathan Maxwell- Gii": 20,
+      "Enebeli I. Sylvester": 3,
+      "Omotayo Samuel": 8,
+      "Adeniran Quadri": 1,
+      "IDOWU OLUWAMUYIWA JOHN": 1,
+      "ADEMILOKUN DARE CALEB": 1,
+      "Femi  Eleyele": 1,
+      "Tunde Tayo Agboze": 1,
+      "Lawal Saheed Adedeji": 1
+    },
+    "IBADAN": {
+      "Noble Beez Investment Limited": 1,
+      "Barakat Olayiwola": 17,
+      "Peter Itomu Ochuma": 16,
+      "Abass Ibrahim": 1,
+      "Akinola Kehinde Felicia": 1,
+      "Afolabi Emmanuel Oluniyi": 1,
+      "Areo Ayandoye A": 1,
+      "Ajagbe kazeem Olanrewaju": 1,
+      "MURITALA SEMIU ADEJARE": 1,
+      "Badmos Ahmad": 1,
+      "Nkene Ifeanyi Gabriel": 1,
+      "Ogunleye Toluwalase Temitope": 1,
+      "OGUNNIRAN OLUWAGBEMIGA": 23,
+      "Donatus Bridget": 3,
+      "Raheem Kazeem Korede": 1,
+      "Obatunwase Esther": 1,
+      "ADEOSUN OPEYEMI AYOOLA": 1,
+      "Ogunwusi Adekemi Oluwasheun": 1,
+      "Quzeem Abiola Olaniyi": 3,
+      "Oladejo Hephzibah": 2,
+      "Michael Anthony": 1,
+      "Alaba serah Oluwakemi": 2,
+      "Ibraheem Abibat": 1,
+      "Ajeigbe Abiodun": 2,
+      "Ariyibi olumide": 1,
+      "James Priscilia Itodo": 2,
+      "Abiona Ayodele": 1,
+      "JIMOH ABIOLA AKINSOLA": 1,
+      "Abdulkabir Teslim Adesola": 1,
+      "Oyebimpe  Daniel": 1,
+      "Benson Godgift oke": 1
+    },
+    "Sango ota": {
+      "Ige Emmanuel": 2,
+      "Israel Fadairo Ayobami": 71,
+      "Buari Nureni Akanmu": 3,
+      "HASSAN MUSA": 2,
+      "Idowu Amusa.": 1,
+      "Abioye Abayomi Nurain": 2
+    },
+    "ABEOKUTA": {
+      "OLADELE ROSELINE TEMILOLA": 123,
+      "IBIKUNLE MUSILIU": 3,
+      "IDOWU AZEEZ": 3,
+      "Kushimo Afeez Kolawole": 1,
+      "Bello Nanah hawau": 1,
+      "ADERIBIGBE Oluwaseyi Adeoye": 1,
+      "Ojekunle Ramota  Iyabode": 1,
+      "ODUNARO OPEYEMI": 5,
+      "boorepo monsurat bolanle": 1,
+      "AKEEB SEMIU ADEKUNLE": 1,
+      "OSARO ESTHER AINA": 1,
+      "OMOYENI BABATUNDE ISRAEL": 1
+    },
+    "Ikorodu": {
+      "Otunla Oluwatosin Emmanuel": 74,
+      "Babalola Olarewaju": 1,
+      "Sixtus John": 1,
+      "Ibrahim kehinde hamidat": 1,
+      "Momoh Augustine": 1
+    },
+    "Oyo": {
+      "Azeez Idowu Amao": 1,
+      "Muhammed Ayinde": 1,
+      "Salawu Jubril": 1,
+      "Aleem saheed": 1,
+      "Olajire Abdulrasaq": 1
+    },
+    "Lagos HQ": {
+      "Clint-test": 53
+    },
+    "ILORIN": {
+      "Akolawole Habeeb Olaide": 1,
+      "Bello Christianah Adeola": 1,
+      "Alli Fatimah Eyitayo": 136,
+      "Afolabi Fatai Olasunkanmi": 1,
+      "Sulaiman Faisol": 2,
+      "Ishiak Rabiu Taruwere": 1,
+      "Ladan Sulaimon Adeyinka": 2,
+      "Ajetunmobi Funmilola Adenike": 2,
+      "Lukman Oyindamola Muheebat": 2,
+      "ALEGBE GRACE": 1,
+      "Sulaiman Abdulshakur": 1,
+      "Adeyinka Adebayo": 1,
+      "Babatunde Ganiyu": 1,
+      "WASIU OPEYEMI ABDULLAH": 1,
+      "Jamiu Ishola Lekan": 1,
+      "Korode Enoch Oluwafemi": 1,
+      "Abdullahi Mustapha": 1,
+      "Ibrahim habeeb galadima": 7,
+      "jafaru suleiman": 2,
+      "Abubakar Azeez Arisekola": 1,
+      "Saka Abimbola Aminat": 76,
+      "Usman Isiaka": 12,
+      "Ahmed Aqeel": 9,
+      "ADEWARA MERIT ADEBOWALE": 11
+    },
+    "Ogbomoso": {
+      "Ogunleye Feranmi Justinah": 104,
+      "Alagbe Shola Olatunji": 1,
+      "Adetona Caleb": 1,
+      "Muritala Fatimo Titilola": 1,
+      "Oladehinde David": 1,
+      "Ganiyu Shehu Oladimeji": 1,
+      "Olateju Rukayat Olayemi": 1,
+      "Odeyinka Julius": 2,
+      "Ajala Sunday Samson": 1,
+      "Ibrahim Fatima": 1,
+      "Adeyi Zacheous": 1,
+      "Tobiloba Agboola": 1,
+      "Waliyah Abdulazeez": 1,
+      "Azeez Ramotu Olayemi": 1,
+      "Kilani Israel": 1
+    },
+    "Offa": {
+      "Honesty Habakkuk": 65,
+      "Isiaka Rasaq Ajibola": 4,
+      "Oluwatobi Blessing": 1,
+      "shehu olanrewaju": 3,
+      "Afolabi toheeb damilare": 1,
+      "Kazeem Rofiat Abidemi": 1
+    },
+    "EKITI": {
+      "Adebomi Olubunmi Elizabeth": 165,
+      "Kayode Blessing Odela": 7,
+      "Bakare Jesutofunmi": 2,
+      "Alonge Temitope": 1,
+      "Modupe Funke": 1,
+      "Abegunde Jumoke Damilola": 1,
+      "Ajayi Babatunde Timothy": 1
+    },
+    "Maraba": {
+      "Shuaibu Ibrahim Sarki": 3,
+      "Jonathan": 669,
+      "Adam Tanimu Sarki": 3,
+      "Joseph Abah": 1,
+      "Muhammad Tasiu": 3,
+      "Agada Henry Enenche": 2,
+      "Margaret Ene Agada": 1,
+      "John Peter Unogwu": 1,
+      "Adagu Ephraim": 1,
+      "AISHAT DANJUMA ADAMCO": 1,
+      "Rosemary Ojobo": 1,
+      "Abah Samuel Ogidi": 5
+    },
+    "Lafia": {
+      "Abdul Abubakar Abdulmuminin": 8,
+      "Mohammed Sale Ebuga": 1,
+      "Patience Nigel Jonathan": 1,
+      "Muhammad Yakubu": 3,
+      "Umar Dalhatu Nuhu": 1,
+      "Emmanuel David Ngbedeojo": 72,
+      "Abdulkareem Yunusa Sallau": 1,
+      "Musa Muhammed Muhammed": 1
+    },
+    "Akwanga": {
+      "Emmanuel Gabriel Boyi": 1,
+      "Victoria Patrick Egbe": 33,
+      "Emmanuel Gabriel": 14,
+      "Luka Gideon Daddin": 3,
+      "Hussaina Abubakar": 1,
+      "Lugard afodia": 2,
+      "Abraham Nicholas": 1,
+      "Paul zubairu": 2,
+      "Jonathan Joseph": 2,
+      "Muhammad Idris Muhammad": 1,
+      "Usman Abubakar obi": 2,
+      "Kuburat shoyinka": 1,
+      "Ali Monday": 1
+    },
+    "Suleja": {
+      "Sunday Chindo": 77,
+      "Musa Bwada Habibu": 37,
+      "YUSUF ABDULHAMID UBA": 1,
+      "BALARABE ABUBAKAR ABDULRAHMAN": 1,
+      "USMAN HAWAWU": 1,
+      "Abubakar kawu Mohammed": 1,
+      "ILIYASU ISYAKU": 1,
+      "Muhammad muktar": 2
+    },
+    "KEFFI": {
+      "Agbo Friday Adakole": 3,
+      "Zakari Umar Shawai": 2,
+      "Abdulaziz Salisu": 1,
+      "Tijjani Ahmed Isyaka": 5,
+      "Muhammad Kawu Adamu.": 2,
+      "Godson Zephaniah John": 20,
+      "Ibrahim Mohammed": 1,
+      "Isa Abdullahi": 2,
+      "Monday Ali": 2,
+      "Johnson Reuben": 3
+    },
+    "SABO": {
+      "Racheal Enoch Daniel": 47,
+      "Stephen Ishaya": 4,
+      "Emmanuel Zakariyah": 1,
+      "Joy Daniel Moses": 1
+    },
+    "BENIN": {
+      "Emmanuel Chinonso Araputa": 1,
+      "Omeike George": 14,
+      "Ibe Uchechi": 1,
+      "Odibeli Emmanuella": 2,
+      "Odimba Victor Chidi": 1,
+      "Efosa Angela": 1,
+      "Usifoh Joyce": 1,
+      "Enore Faith Obauyojie": 271,
+      "Kelechi Mercy Ibe": 5,
+      "Enadeghe kenneth": 13,
+      "Marvellous Oside": 1,
+      "Emanueta Agadaigho Godspower": 1,
+      "SONIA UREGHA": 1
+    },
+    "Auchi Okpella": {
+      "Joy uyo Egbunu": 46,
+      "Egberibo Emmanuel": 2
+    },
+    "Uromi": {
+      "Ojavwie Oghenetega": 13,
+      "odion marcus": 2,
+      "Philomena Kosin": 26,
+      "Kenneth okojie Esogban": 2,
+      "Sunday Otabo Gift": 1
+    },
+    "Abule-Egba": {
+      "Ogunbona Esther Pekoyemi": 1,
+      "Tolulope Omolara": 81,
+      "Olalekan Aliha Abiodun": 1,
+      "LANRE BENJAMIN ADEBOWALE": 1,
+      "Ogunfowoke Kehinde Ismael": 1,
+      "Mojisola adewale yetunde": 1
+    },
+    "Ijebu ode": {
+      "Adewale Gbenga Tunde": 1,
+      "Dabo Joy Oluwakemi": 94,
+      "Adeola Babatope Emmanuel": 1,
+      "Akinsulure oluwatomisin": 1,
+      "Kazeem Rotimi tawakalitu": 1,
+      "olapade Ismail": 1,
+      "Ahmad Amotul-hafiz ajoke": 2,
+      "Adewale oluwadamilola oluwaseyifunmi": 3,
+      "Ogunfojuri gbemisola Elizabeth": 2,
+      "Salami suliat remilekun": 1
+    },
+    "Ore": {
+      "Lagbayi oriola boluwatife": 1,
+      "Alabi Sulayman": 86,
+      "Adeleke Abiodun Qudrat": 1,
+      "Onukun Isa Michael": 26,
+      "Ikuenomore omotayo John": 3,
+      "Adebayo Oluwafemi James": 4,
+      "Lagbayi Opeyemi Olayinka": 1,
+      "Suleiman Limota Omowumi": 1,
+      "Adese Sunday Ezekiel": 1
+    },
+    "MAKURDI": {
+      "Joseph Ojoma": 48,
+      "Benjamin Oloche Emmanuel": 1,
+      "Collins Uche": 3,
+      "Daniel Ochepo George": 2,
+      "Yusuf Olotu": 3,
+      "Ugber Fanen Clement": 2,
+      "Umaru Charity Ene": 2,
+      "Uche Chukwudi": 1,
+      "Aar Solomon Liamgee": 2,
+      "Aza Aondosoo Victor": 2,
+      "Abah Sunday Bartholomew": 1,
+      "John Ankeli Bawa": 1,
+      "Ngimbo Daniel Terna": 1
+    },
+    "AYINGBA": {
+      "Emmanuel Andrew": 26,
+      "Jibrin Ojochenemi Peter": 5,
+      "Samuel Segun": 2,
+      "Attaokolo Levis Valentine": 1,
+      "Jibrin Roseline Ojochegbe": 1,
+      "Arome Ajuma": 1
+    },
+    "Gwagwalada": {
+      "Magdalene Adache": 1,
+      "Patience Ochefu Olohi": 50,
+      "Abiodun Oluwatomi Abel": 2,
+      "Oguntade Marion": 1,
+      "Udousoro Ubokutom Sunday": 1
+    },
+    "Ondo Town": {
+      "Adesina Tolulope": 10,
+      "Ibikunle Blessing Opeyemi": 125
+    },
+    "Akure": {
+      "Anulugwo ifeanyi michael": 4,
+      "Adesola Daniel": 131,
+      "Ogbonna Emmanuel eze": 2,
+      "Slivernus Gloria Ukamaka": 1,
+      "Elegah Esther Olufunmilayo": 1,
+      "Raji Boluwaji Miracle": 2
+    },
+    "Saki": {
+      "Musa Abduljabbar": 1
+    },
+    "SAGAMU": {
+      "Boyejo Micheal Adebayo": 53,
+      "Ariyibi Toheeb Timothy": 2
+    },
+    "Osogbo": {
+      "Abdulazeez Abdulsamad": 1,
+      "Jimoh balikis": 4,
+      "Bamikole abidemi ayomide": 1
+    },
+    "Other": {},
+    "Badagry": {},
+    "Ekiti": {},
+    "NASARAWA": {},
+    "Abeokuta": {}
+  },
+  "branch_staff_roles": {
+    "BADAGRY": {
+      "Ayodele Ashogbon": "DSA",
+      "OSAMUDIAMEN CELESTINE ENUOSAGERE": "DSA",
+      "bamgbose asifat ajibola": "DSA",
+      "Jonathan Maxwell- Gii": "SCR",
+      "Enebeli I. Sylvester": "DSA",
+      "Omotayo Samuel": "TSE",
+      "Adeniran Quadri": "DSA",
+      "IDOWU OLUWAMUYIWA JOHN": "DSA",
+      "ADEMILOKUN DARE CALEB": "TSE",
+      "Femi  Eleyele": "DSA",
+      "Tunde Tayo Agboze": "DSA",
+      "Lawal Saheed Adedeji": "TSE"
+    },
+    "IBADAN": {
+      "Noble Beez Investment Limited": "DSA",
+      "Barakat Olayiwola": "SCR",
+      "Peter Itomu Ochuma": "TSE",
+      "Abass Ibrahim": "DSA",
+      "Akinola Kehinde Felicia": "DSA",
+      "Afolabi Emmanuel Oluniyi": "DSA",
+      "Areo Ayandoye A": "DSA",
+      "Ajagbe kazeem Olanrewaju": "DSA",
+      "MURITALA SEMIU ADEJARE": "DSA",
+      "Badmos Ahmad": "DSA",
+      "Nkene Ifeanyi Gabriel": "DSA",
+      "Ogunleye Toluwalase Temitope": "DSA",
+      "OGUNNIRAN OLUWAGBEMIGA": "TSE",
+      "Donatus Bridget": "TSE",
+      "Raheem Kazeem Korede": "DSA",
+      "Obatunwase Esther": "DSA",
+      "ADEOSUN OPEYEMI AYOOLA": "DSA",
+      "Ogunwusi Adekemi Oluwasheun": "DSA",
+      "Quzeem Abiola Olaniyi": "DSA",
+      "Oladejo Hephzibah": "DSA",
+      "Michael Anthony": "DSA",
+      "Alaba serah Oluwakemi": "DSA",
+      "Ibraheem Abibat": "DSA",
+      "Ajeigbe Abiodun": "DSA",
+      "Ariyibi olumide": "DSA",
+      "James Priscilia Itodo": "DSA",
+      "Abiona Ayodele": "DSA",
+      "JIMOH ABIOLA AKINSOLA": "DSA",
+      "Abdulkabir Teslim Adesola": "SCR",
+      "Oyebimpe  Daniel": "DSA",
+      "Benson Godgift oke": "DSA"
+    },
+    "Sango ota": {
+      "Ige Emmanuel": "DSA",
+      "Israel Fadairo Ayobami": "SCR",
+      "Buari Nureni Akanmu": "DSA",
+      "HASSAN MUSA": "TSE",
+      "Idowu Amusa.": "DSA",
+      "Abioye Abayomi Nurain": "SCR"
+    },
+    "ABEOKUTA": {
+      "OLADELE ROSELINE TEMILOLA": "SCR",
+      "IBIKUNLE MUSILIU": "DSA",
+      "IDOWU AZEEZ": "DSA",
+      "Kushimo Afeez Kolawole": "DSA",
+      "Bello Nanah hawau": "DSA",
+      "ADERIBIGBE Oluwaseyi Adeoye": "DSA",
+      "Ojekunle Ramota  Iyabode": "DSA",
+      "ODUNARO OPEYEMI": "TSE",
+      "boorepo monsurat bolanle": "DSA",
+      "AKEEB SEMIU ADEKUNLE": "DSA",
+      "OSARO ESTHER AINA": "DSA",
+      "OMOYENI BABATUNDE ISRAEL": "TSE"
+    },
+    "Ikorodu": {
+      "Otunla Oluwatosin Emmanuel": "SCR",
+      "Babalola Olarewaju": "DSA",
+      "Sixtus John": "TSE",
+      "Ibrahim kehinde hamidat": "DSA",
+      "Momoh Augustine": "SCR"
+    },
+    "Oyo": {
+      "Azeez Idowu Amao": "DSA",
+      "Muhammed Ayinde": "DSA",
+      "Salawu Jubril": "DSA",
+      "Aleem saheed": "DSA",
+      "Olajire Abdulrasaq": "DSA"
+    },
+    "Lagos HQ": {
+      "Clint-test": "SCR"
+    },
+    "ILORIN": {
+      "Akolawole Habeeb Olaide": "TSE",
+      "Bello Christianah Adeola": "TSE",
+      "Alli Fatimah Eyitayo": "SCR",
+      "Afolabi Fatai Olasunkanmi": "TSE",
+      "Sulaiman Faisol": "DSA",
+      "Ishiak Rabiu Taruwere": "TSE",
+      "Ladan Sulaimon Adeyinka": "TSE",
+      "Ajetunmobi Funmilola Adenike": "TSE",
+      "Lukman Oyindamola Muheebat": "DSA",
+      "ALEGBE GRACE": "DSA",
+      "Sulaiman Abdulshakur": "DSA",
+      "Adeyinka Adebayo": "DSA",
+      "Babatunde Ganiyu": "TSE",
+      "WASIU OPEYEMI ABDULLAH": "DSA",
+      "Jamiu Ishola Lekan": "DSA",
+      "Korode Enoch Oluwafemi": "DSA",
+      "Abdullahi Mustapha": "TSE",
+      "Ibrahim habeeb galadima": "TSE",
+      "jafaru suleiman": "TSE",
+      "Abubakar Azeez Arisekola": "TSE",
+      "Saka Abimbola Aminat": "TSE",
+      "Usman Isiaka": "SCR",
+      "Ahmed Aqeel": "TSE",
+      "ADEWARA MERIT ADEBOWALE": "TSE"
+    },
+    "Ogbomoso": {
+      "Ogunleye Feranmi Justinah": "SCR",
+      "Alagbe Shola Olatunji": "TSE",
+      "Adetona Caleb": "DSA",
+      "Muritala Fatimo Titilola": "DSA",
+      "Oladehinde David": "DSA",
+      "Ganiyu Shehu Oladimeji": "DSA",
+      "Olateju Rukayat Olayemi": "DSA",
+      "Odeyinka Julius": "DSA",
+      "Ajala Sunday Samson": "DSA",
+      "Ibrahim Fatima": "DSA",
+      "Adeyi Zacheous": "DSA",
+      "Tobiloba Agboola": "DSA",
+      "Waliyah Abdulazeez": "DSA",
+      "Azeez Ramotu Olayemi": "DSA",
+      "Kilani Israel": "DSA"
+    },
+    "Offa": {
+      "Honesty Habakkuk": "SCR",
+      "Isiaka Rasaq Ajibola": "DSA",
+      "Oluwatobi Blessing": "DSA",
+      "shehu olanrewaju": "DSA",
+      "Afolabi toheeb damilare": "DSA",
+      "Kazeem Rofiat Abidemi": "DSA"
+    },
+    "EKITI": {
+      "Adebomi Olubunmi Elizabeth": "SCR",
+      "Kayode Blessing Odela": "SCR",
+      "Bakare Jesutofunmi": "TSE",
+      "Alonge Temitope": "TSE",
+      "Modupe Funke": "DSA",
+      "Abegunde Jumoke Damilola": "DSA",
+      "Ajayi Babatunde Timothy": "DSA"
+    },
+    "Maraba": {
+      "Shuaibu Ibrahim Sarki": "TSE",
+      "Jonathan": "SCR",
+      "Adam Tanimu Sarki": "TSE",
+      "Joseph Abah": "TSE",
+      "Muhammad Tasiu": "DSA",
+      "Agada Henry Enenche": "TSE",
+      "Margaret Ene Agada": "TSE",
+      "John Peter Unogwu": "DSA",
+      "Adagu Ephraim": "DSA",
+      "AISHAT DANJUMA ADAMCO": "DSA",
+      "Rosemary Ojobo": "DSA",
+      "Abah Samuel Ogidi": "DSA"
+    },
+    "Lafia": {
+      "Abdul Abubakar Abdulmuminin": "TSE",
+      "Mohammed Sale Ebuga": "DSA",
+      "Patience Nigel Jonathan": "DSA",
+      "Muhammad Yakubu": "TSE",
+      "Umar Dalhatu Nuhu": "TSE",
+      "Emmanuel David Ngbedeojo": "SCR",
+      "Abdulkareem Yunusa Sallau": "DSA",
+      "Musa Muhammed Muhammed": "DSA"
+    },
+    "Akwanga": {
+      "Emmanuel Gabriel Boyi": "TSE",
+      "Victoria Patrick Egbe": "SCR",
+      "Emmanuel Gabriel": "TSE",
+      "Luka Gideon Daddin": "DSA",
+      "Hussaina Abubakar": "DSA",
+      "Lugard afodia": "DSA",
+      "Abraham Nicholas": "DSA",
+      "Paul zubairu": "DSA",
+      "Jonathan Joseph": "DSA",
+      "Muhammad Idris Muhammad": "DSA",
+      "Usman Abubakar obi": "DSA",
+      "Kuburat shoyinka": "DSA",
+      "Ali Monday": "DSA"
+    },
+    "Suleja": {
+      "Sunday Chindo": "SCR",
+      "Musa Bwada Habibu": "TSE",
+      "YUSUF ABDULHAMID UBA": "DSA",
+      "BALARABE ABUBAKAR ABDULRAHMAN": "DSA",
+      "USMAN HAWAWU": "DSA",
+      "Abubakar kawu Mohammed": "DSA",
+      "ILIYASU ISYAKU": "DSA",
+      "Muhammad muktar": "DSA"
+    },
+    "KEFFI": {
+      "Agbo Friday Adakole": "DSA",
+      "Zakari Umar Shawai": "DSA",
+      "Abdulaziz Salisu": "DSA",
+      "Tijjani Ahmed Isyaka": "TSE",
+      "Muhammad Kawu Adamu.": "DSA",
+      "Godson Zephaniah John": "SCR",
+      "Ibrahim Mohammed": "DSA",
+      "Isa Abdullahi": "DSA",
+      "Monday Ali": "DSA",
+      "Johnson Reuben": "TSE"
+    },
+    "SABO": {
+      "Racheal Enoch Daniel": "SCR",
+      "Stephen Ishaya": "SCR",
+      "Emmanuel Zakariyah": "TSE",
+      "Joy Daniel Moses": "DSA"
+    },
+    "BENIN": {
+      "Emmanuel Chinonso Araputa": "DSA",
+      "Omeike George": "SCR",
+      "Ibe Uchechi": "TSE",
+      "Odibeli Emmanuella": "DSA",
+      "Odimba Victor Chidi": "DSA",
+      "Efosa Angela": "DSA",
+      "Usifoh Joyce": "DSA",
+      "Enore Faith Obauyojie": "SCR",
+      "Kelechi Mercy Ibe": "SCR",
+      "Enadeghe kenneth": "TSE",
+      "Marvellous Oside": "DSA",
+      "Emanueta Agadaigho Godspower": "TSE",
+      "SONIA UREGHA": "DSA"
+    },
+    "Auchi Okpella": {
+      "Joy uyo Egbunu": "SCR",
+      "Egberibo Emmanuel": "DSA"
+    },
+    "Uromi": {
+      "Ojavwie Oghenetega": "TSE",
+      "odion marcus": "DSA",
+      "Philomena Kosin": "SCR",
+      "Kenneth okojie Esogban": "DSA",
+      "Sunday Otabo Gift": "DSA"
+    },
+    "Abule-Egba": {
+      "Ogunbona Esther Pekoyemi": "SCR",
+      "Tolulope Omolara": "SCR",
+      "Olalekan Aliha Abiodun": "DSA",
+      "LANRE BENJAMIN ADEBOWALE": "TSE",
+      "Ogunfowoke Kehinde Ismael": "DSA",
+      "Mojisola adewale yetunde": "DSA"
+    },
+    "Ijebu ode": {
+      "Adewale Gbenga Tunde": "DSA",
+      "Dabo Joy Oluwakemi": "SCR",
+      "Adeola Babatope Emmanuel": "DSA",
+      "Akinsulure oluwatomisin": "DSA",
+      "Kazeem Rotimi tawakalitu": "TSE",
+      "olapade Ismail": "TSE",
+      "Ahmad Amotul-hafiz ajoke": "DSA",
+      "Adewale oluwadamilola oluwaseyifunmi": "DSA",
+      "Ogunfojuri gbemisola Elizabeth": "DSA",
+      "Salami suliat remilekun": "DSA"
+    },
+    "Ore": {
+      "Lagbayi oriola boluwatife": "DSA",
+      "Alabi Sulayman": "SCR",
+      "Adeleke Abiodun Qudrat": "DSA",
+      "Onukun Isa Michael": "TSE",
+      "Ikuenomore omotayo John": "DSA",
+      "Adebayo Oluwafemi James": "TSE",
+      "Lagbayi Opeyemi Olayinka": "DSA",
+      "Suleiman Limota Omowumi": "TSE",
+      "Adese Sunday Ezekiel": "DSA"
+    },
+    "MAKURDI": {
+      "Joseph Ojoma": "SCR",
+      "Benjamin Oloche Emmanuel": "TSE",
+      "Collins Uche": "TSE",
+      "Daniel Ochepo George": "TSE",
+      "Yusuf Olotu": "TSE",
+      "Ugber Fanen Clement": "DSA",
+      "Umaru Charity Ene": "DSA",
+      "Uche Chukwudi": "TSE",
+      "Aar Solomon Liamgee": "DSA",
+      "Aza Aondosoo Victor": "DSA",
+      "Abah Sunday Bartholomew": "DSA",
+      "John Ankeli Bawa": "DSA",
+      "Ngimbo Daniel Terna": "DSA"
+    },
+    "AYINGBA": {
+      "Emmanuel Andrew": "SCR",
+      "Jibrin Ojochenemi Peter": "SCR",
+      "Samuel Segun": "DSA",
+      "Attaokolo Levis Valentine": "DSA",
+      "Jibrin Roseline Ojochegbe": "DSA",
+      "Arome Ajuma": "DSA"
+    },
+    "Gwagwalada": {
+      "Magdalene Adache": "DSA",
+      "Patience Ochefu Olohi": "SCR",
+      "Abiodun Oluwatomi Abel": "TSE",
+      "Oguntade Marion": "DSA",
+      "Udousoro Ubokutom Sunday": "DSA"
+    },
+    "Ondo Town": {
+      "Adesina Tolulope": "SCR",
+      "Ibikunle Blessing Opeyemi": "SCR"
+    },
+    "Akure": {
+      "Anulugwo ifeanyi michael": "SCR",
+      "Adesola Daniel": "SCR",
+      "Ogbonna Emmanuel eze": "DSA",
+      "Slivernus Gloria Ukamaka": "DSA",
+      "Elegah Esther Olufunmilayo": "DSA",
+      "Raji Boluwaji Miracle": "DSA"
+    },
+    "Saki": {
+      "Musa Abduljabbar": "DSA"
+    },
+    "SAGAMU": {
+      "Boyejo Micheal Adebayo": "SCR",
+      "Ariyibi Toheeb Timothy": "SCR"
+    },
+    "Osogbo": {
+      "Abdulazeez Abdulsamad": "SCR",
+      "Jimoh balikis": "DSA",
+      "Bamikole abidemi ayomide": "TSE"
+    },
+    "Other": {},
+    "Badagry": {},
+    "Ekiti": {},
+    "NASARAWA": {},
+    "Abeokuta": {}
+  },
+  "sales_by_branch": {
+    "BADAGRY": {
+      "total": 975,
+      "last30": 38
+    },
+    "MAKURDI": {
+      "total": 772,
+      "last30": 55
+    },
+    "Lafia": {
+      "total": 172,
+      "last30": 46
+    },
+    "Abule-Egba": {
+      "total": 981,
+      "last30": 74
+    },
+    "ABEOKUTA": {
+      "total": 1480,
+      "last30": 43
+    },
+    "Gwagwalada": {
+      "total": 97,
+      "last30": 22
+    },
+    "Akure": {
+      "total": 472,
+      "last30": 39
+    },
+    "Maraba": {
+      "total": 846,
+      "last30": 16
+    },
+    "Uromi": {
+      "total": 58,
+      "last30": 10
+    },
+    "SABO": {
+      "total": 373,
+      "last30": 56
+    },
+    "BENIN": {
+      "total": 1126,
+      "last30": 48
+    },
+    "KEFFI": {
+      "total": 276,
+      "last30": 55
+    },
+    "Akwanga": {
+      "total": 234,
+      "last30": 59
+    },
+    "EKITI": {
+      "total": 1136,
+      "last30": 65
+    },
+    "Sango ota": {
+      "total": 843,
+      "last30": 58
+    },
+    "Ore": {
+      "total": 225,
+      "last30": 43
+    },
+    "IBADAN": {
+      "total": 1575,
+      "last30": 36
+    },
+    "Ogbomoso": {
+      "total": 801,
+      "last30": 136
+    },
+    "Ijebu ode": {
+      "total": 637,
+      "last30": 48
+    },
+    "Osogbo": {
+      "total": 54,
+      "last30": 31
+    },
+    "Suleja": {
+      "total": 388,
+      "last30": 97
+    },
+    "Auchi Okpella": {
+      "total": 419,
+      "last30": 41
+    },
+    "Ondo Town": {
+      "total": 198,
+      "last30": 30
+    },
+    "Offa": {
+      "total": 184,
+      "last30": 22
+    },
+    "ILORIN": {
+      "total": 1059,
+      "last30": 35
+    },
+    "Lagos HQ": {
+      "total": 20,
+      "last30": 2
+    },
+    "Ikorodu": {
+      "total": 1347,
+      "last30": 30
+    },
+    "SAGAMU": {
+      "total": 80,
+      "last30": 3
+    },
+    "Otukpo": {
+      "total": 141,
+      "last30": 3
+    },
+    "Kafanchan": {
+      "total": 71,
+      "last30": 1
+    },
+    "AYINGBA": {
+      "total": 375,
+      "last30": 0
+    },
+    "Olodo": {
+      "total": 250,
+      "last30": 0
+    },
+    "Oyo": {
+      "total": 52,
+      "last30": 0
+    },
+    "NASARAWA": {
+      "total": 908,
+      "last30": 0
+    },
+    "Saki": {
+      "total": 64,
+      "last30": 0
+    },
+    "Other": {
+      "total": 7,
+      "last30": 0
+    }
+  },
+  "last_synced_at": "2026-11-12T13:40:52.833Z"
+}

@@ -1,0 +1,756 @@
+// ============================================================
+// PSMI System — Phase 0: Vercel-Safe Batched CRM Auto-Sync Engine
+// ============================================================
+// Runs natively in Next.js serverless (no Playwright, no local fs).
+// Syncs Transfers, Transfer Details, Sales, After-Sales, and Staff Roster
+// into Supabase and stages HQ -> Branch outbounds as PENDING for review.
+// ============================================================
+
+import { createAdminClient } from '@/lib/supabase/admin';
+import {
+  CrmAuthError,
+  type CrmAftersalesRecord,
+  type CrmAllotmentSummary,
+  type CrmSaleRecord,
+  fetchCrmAftersalesDetail,
+  fetchCrmAftersalesPage,
+  fetchCrmAllotmentsPage,
+  fetchCrmOrderDetail,
+  fetchCrmSalesPage,
+  fetchCrmStaffList,
+} from '@/lib/shs/crm-client';
+import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
+
+const CUTOFF_DATE = '2026-09-29';
+
+function normName(s?: string | null): string {
+  return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isHqName(name?: string | null): boolean {
+  const n = normName(name);
+  return (
+    n === 'central warehouse' ||
+    n === 'lagos hq' ||
+    n.includes('central warehouse') ||
+    n.includes('lagos hq')
+  );
+}
+
+function parseIsoOrNow(raw?: string | null): string {
+  if (!raw) return new Date().toISOString();
+  const d = new Date(raw.replace(' ', 'T'));
+  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+}
+
+export interface AutoSyncSummary {
+  success: boolean;
+  needsTokenRefresh?: boolean;
+  error?: string;
+  staff: { fetched: number; upserted: number; upgradesFlagged: number };
+  transfers: { fetched: number; upserted: number; stagedHqOutbounds: number };
+  details: { processed: number; itemsInserted: number };
+  sales: { fetched: number; upserted: number };
+  aftersales: { fetched: number; upserted: number };
+  ranAt: string;
+}
+
+async function getCrmToken(admin: ReturnType<typeof createAdminClient>): Promise<string | null> {
+  const { data } = await admin
+    .from('shs_config')
+    .select('value')
+    .eq('key', 'crm_bearer_token')
+    .maybeSingle();
+
+  const dbToken = data?.value?.trim();
+  if (dbToken) return dbToken;
+
+  const envToken = process.env.CRM_BEARER_TOKEN?.trim();
+  return envToken || null;
+}
+
+async function updateSyncState(
+  admin: ReturnType<typeof createAdminClient>,
+  syncType: 'transfers' | 'details' | 'sales' | 'aftersales' | 'staff',
+  status: 'IDLE' | 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'ERROR',
+  message: string,
+  recordsProcessed: number
+) {
+  try {
+    await admin.from('shs_sync_state').upsert(
+      {
+        sync_type: syncType,
+        last_synced_at: status === 'SUCCESS' || status === 'PARTIAL' ? new Date().toISOString() : undefined,
+        last_run_status: status,
+        last_run_message: message,
+        records_processed: recordsProcessed,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'sync_type' }
+    );
+  } catch {
+    // Table may not exist yet before migration is run
+  }
+}
+
+export async function runShsAutoSync(opts?: {
+  batchSize?: number;
+  detailLimit?: number;
+  includeStaff?: boolean;
+}): Promise<AutoSyncSummary> {
+  const admin = createAdminClient();
+  const batchSize = Math.min(Math.max(opts?.batchSize ?? 50, 10), 100);
+  const detailLimit = Math.min(Math.max(opts?.detailLimit ?? 25, 5), 50);
+  const ranAt = new Date().toISOString();
+
+  const summary: AutoSyncSummary = {
+    success: false,
+    staff: { fetched: 0, upserted: 0, upgradesFlagged: 0 },
+    transfers: { fetched: 0, upserted: 0, stagedHqOutbounds: 0 },
+    details: { processed: 0, itemsInserted: 0 },
+    sales: { fetched: 0, upserted: 0 },
+    aftersales: { fetched: 0, upserted: 0 },
+    ranAt,
+  };
+
+  const token = await getCrmToken(admin);
+  if (!token) {
+    summary.needsTokenRefresh = true;
+    summary.error =
+      'No Bluetti CRM Bearer token found in shs_config (crm_bearer_token) or CRM_BEARER_TOKEN env var.';
+    return summary;
+  }
+
+  try {
+    // Helper to load ALL shs_staff_roster rows (bypassing Supabase's 1,000-row default limit)
+    const loadAllRoster = async () => {
+      const all: any[] = [];
+      const pageSize = 1000;
+      for (let from = 0; ; from += pageSize) {
+        const { data } = await admin
+          .from('shs_staff_roster')
+          .select('id, staff_name, branch, role, crm_role, crm_uid, crm_code, telephone, role_locked, role_review_status, is_active')
+          .range(from, from + pageSize - 1);
+        if (!data || data.length === 0) break;
+        all.push(...data);
+        if (data.length < pageSize) break;
+      }
+      return all;
+    };
+
+    // ── 1. Staff Roster Sync (Customer Management -> SCR&DSA) ──
+    if (opts?.includeStaff !== false) {
+      const crmStaff = await fetchCrmStaffList(token);
+      summary.staff.fetched = crmStaff.length;
+
+      const existingRoster = await loadAllRoster();
+
+      const existingByCode = new Map<string, any>();
+      const existingByUid = new Map<string, any>();
+      const existingByNameBranch = new Map<string, any>();
+      const existingByNameOnly = new Map<string, any[]>();
+      for (const r of existingRoster || []) {
+        if (r.crm_code) existingByCode.set(String(r.crm_code).trim(), r);
+        if (r.crm_uid) existingByUid.set(String(r.crm_uid).trim(), r);
+        const nbKey = `${normName(r.staff_name)}:::${normName(normalizeShsBranchName(r.branch))}`;
+        if (!existingByNameBranch.has(nbKey) || r.is_active !== false) {
+          existingByNameBranch.set(nbKey, r);
+        }
+        const nKey = normName(r.staff_name);
+        if (!existingByNameOnly.has(nKey)) existingByNameOnly.set(nKey, []);
+        existingByNameOnly.get(nKey)!.push(r);
+      }
+
+      // Check transfer behavior scoped per (person, branch) so same-name staff across branches never collide
+      const { data: recentTxns } = await admin
+        .from('shs_transfers')
+        .select('sender, receiver, from_branch, to_branch, is_from_hq')
+        .order('allot_time', { ascending: false })
+        .limit(2000);
+
+      const hqInboundCounts = new Map<string, number>();
+      const staffOutboundCounts = new Map<string, number>();
+      for (const t of recentTxns || []) {
+        const s = normName(t.sender);
+        const r = normName(t.receiver);
+        const sb = normName(normalizeShsBranchName(t.from_branch));
+        const rb = normName(normalizeShsBranchName(t.to_branch));
+        if (t.is_from_hq || isHqName(s)) {
+          if (r && rb) {
+            const k = `${r}:::${rb}`;
+            hqInboundCounts.set(k, (hqInboundCounts.get(k) || 0) + 1);
+          }
+        } else if (s && r && !isHqName(r) && sb) {
+          const k = `${s}:::${sb}`;
+          staffOutboundCounts.set(k, (staffOutboundCounts.get(k) || 0) + 1);
+        }
+      }
+
+      const toInsert: any[] = [];
+      const insertedKeys = new Set<string>();
+      const toUpsertChanged: any[] = [];
+      const staleDuplicateIds: string[] = [];
+
+      for (const member of crmStaff) {
+        const nameKey = normName(member.staffName);
+        const normalizedBranch = normalizeShsBranchName(member.branch);
+        const branchKey = normName(normalizedBranch);
+        const nbKey = `${nameKey}:::${branchKey}`;
+
+        // Match by CRM Code (BGO...) first, then CRM UID, then unmatched (name, branch)
+        let existing =
+          (member.crmCode ? existingByCode.get(member.crmCode) : undefined) ||
+          (member.crmUid ? existingByUid.get(member.crmUid) : undefined);
+        if (!existing) {
+          const nbCand = existingByNameBranch.get(nbKey);
+          if (nbCand && (!nbCand.crm_code || nbCand.crm_code === member.crmCode)) {
+            existing = nbCand;
+          }
+        }
+        if (!existing) {
+          const sameNameList = (existingByNameOnly.get(nameKey) || []).filter(
+            (r) => !r.crm_code || r.crm_code === member.crmCode
+          );
+          if (sameNameList.length === 1 && normalizedBranch === 'Other') {
+            existing = sameNameList[0];
+          }
+        }
+
+        const effectiveBranchKey = existing
+          ? normName(normalizeShsBranchName(existing.branch))
+          : branchKey;
+        const behaviorKey = `${nameKey}:::${effectiveBranchKey}`;
+        const hqIn = hqInboundCounts.get(behaviorKey) || 0;
+
+        if (!existing) {
+          const dedupeInsertKey = member.crmCode || member.crmUid || nbKey;
+          if (insertedKeys.has(dedupeInsertKey)) continue;
+          insertedKeys.add(dedupeInsertKey);
+
+          let role: 'SCR' | 'TSE' | 'DSA' = 'DSA';
+          let reviewStatus = 'OK';
+
+          if (member.crmRole === 'DSA' || !member.isActive) {
+            role = member.crmRole === 'DSA' ? 'DSA' : hqIn > 0 ? 'SCR' : 'TSE';
+          } else {
+            role = hqIn > 0 ? 'SCR' : 'TSE';
+            reviewStatus = 'NEEDS_REVIEW';
+            summary.staff.upgradesFlagged += 1;
+          }
+
+          toInsert.push({
+            branch: normalizedBranch,
+            staff_name: member.staffName,
+            role,
+            crm_role: member.crmRole,
+            role_locked: false,
+            role_review_status: reviewStatus,
+            crm_uid: member.crmUid || null,
+            crm_code: member.crmCode || null,
+            telephone: member.telephone,
+            is_active: member.isActive,
+            updated_at: ranAt,
+          });
+        } else {
+          const prevCrmRole = existing.crm_role || '';
+          const locked = Boolean(existing.role_locked);
+          let nextRole = existing.role;
+          let nextReviewStatus = existing.role_review_status || 'OK';
+
+          // Detect DSA -> TSE / SCR promotion only when CRM role actually changes to SCR,DSA / SCR
+          // (or on first CRM sync of an unlocked legacy DSA). Never re-flag a locked staff member when CRM role didn't change.
+          const isElevatedCrmRole = member.crmRole === 'SCR,DSA' || member.crmRole === 'SCR';
+          const promotedFromDsa =
+            isElevatedCrmRole &&
+            (prevCrmRole === 'DSA' || (!prevCrmRole && !locked && existing.role === 'DSA'));
+
+          if (promotedFromDsa) {
+            if (locked) {
+              nextReviewStatus = 'NEEDS_REVIEW';
+            } else if (hqIn > 0) {
+              nextRole = 'SCR';
+              nextReviewStatus = 'POSSIBLE_SCR';
+            } else {
+              nextRole = 'TSE';
+              nextReviewStatus = 'UPGRADED_DSA_TO_TSE';
+            }
+            summary.staff.upgradesFlagged += 1;
+          }
+
+          const nextPhone = member.telephone || existing.telephone || null;
+          const nextUid = member.crmUid || existing.crm_uid || null;
+          const nextCode = member.crmCode || existing.crm_code || null;
+
+          // Heal branch from CRM Sales Outlet (dot) when it differs.
+          let targetRow = existing;
+          let nextBranch = existing.branch;
+          if (
+            normalizedBranch &&
+            normalizedBranch !== 'Other' &&
+            normName(existing.branch) !== branchKey
+          ) {
+            nextBranch = normalizedBranch;
+          }
+
+          const targetLocked = Boolean(targetRow.role_locked);
+          const targetRole = targetRow.id === existing.id ? nextRole : targetRow.role;
+          const targetReviewStatus = !member.isActive
+            ? 'OK'
+            : targetRow.id === existing.id
+              ? nextReviewStatus
+              : targetRow.role_review_status || 'OK';
+
+          // Diff-only: skip DB write if nothing changed
+          const changed =
+            targetRow.id !== existing.id ||
+            targetRow.branch !== nextBranch ||
+            targetRow.crm_role !== member.crmRole ||
+            targetRow.role !== targetRole ||
+            Boolean(targetRow.is_active ?? true) !== member.isActive ||
+            (targetRow.role_review_status || 'OK') !== targetReviewStatus ||
+            (targetRow.crm_uid || null) !== nextUid ||
+            (targetRow.crm_code || null) !== nextCode ||
+            (targetRow.telephone || null) !== nextPhone;
+
+          if (changed) {
+            toUpsertChanged.push({
+              id: targetRow.id,
+              staff_name: targetRow.staff_name,
+              branch: nextBranch,
+              role: targetRole,
+              crm_role: member.crmRole,
+              role_locked: targetLocked,
+              role_review_status: targetReviewStatus,
+              crm_uid: nextUid,
+              crm_code: nextCode,
+              telephone: nextPhone,
+              is_active: member.isActive,
+              updated_at: ranAt,
+            });
+          }
+        }
+      }
+
+      if (staleDuplicateIds.length > 0) {
+        const uniqueStaleIds = Array.from(new Set(staleDuplicateIds));
+        for (let i = 0; i < uniqueStaleIds.length; i += 200) {
+          await admin
+            .from('shs_staff_roster')
+            .delete()
+            .in('id', uniqueStaleIds.slice(i, i + 200));
+        }
+      }
+
+      const staleIdSet = new Set(staleDuplicateIds);
+      const dedupedUpsertMap = new Map<string, any>();
+      for (const row of toUpsertChanged) {
+        if (!staleIdSet.has(row.id)) {
+          dedupedUpsertMap.set(row.id, row);
+        }
+      }
+      const finalUpserts = Array.from(dedupedUpsertMap.values());
+
+      let insertedCount = 0;
+      if (toInsert.length > 0) {
+        for (let i = 0; i < toInsert.length; i += 200) {
+          const chunk = toInsert.slice(i, i + 200);
+          const { error: insErr } = await admin.from('shs_staff_roster').insert(chunk);
+          if (!insErr) {
+            insertedCount += chunk.length;
+          } else {
+            // Parallel fallback (20 at a time) so one duplicate never drops valid new staff or stalls
+            for (let j = 0; j < chunk.length; j += 20) {
+              const resList = await Promise.all(
+                chunk.slice(j, j + 20).map((row) => admin.from('shs_staff_roster').insert(row))
+              );
+              insertedCount += resList.filter((r) => !r.error).length;
+            }
+          }
+        }
+      }
+      let updatedCount = 0;
+      if (finalUpserts.length > 0) {
+        for (let i = 0; i < finalUpserts.length; i += 200) {
+          const chunk = finalUpserts.slice(i, i + 200);
+          const { error: upErr } = await admin
+            .from('shs_staff_roster')
+            .upsert(chunk, { onConflict: 'id' });
+          if (!upErr) {
+            updatedCount += chunk.length;
+          } else {
+            for (let j = 0; j < chunk.length; j += 20) {
+              const resList = await Promise.all(
+                chunk
+                  .slice(j, j + 20)
+                  .map((row) => admin.from('shs_staff_roster').upsert(row, { onConflict: 'id' }))
+              );
+              updatedCount += resList.filter((r) => !r.error).length;
+            }
+          }
+        }
+      }
+
+      summary.staff.upserted = insertedCount + updatedCount;
+      await updateSyncState(
+        admin,
+        'staff',
+        'SUCCESS',
+        `Synced ${summary.staff.upserted} staff (${summary.staff.upgradesFlagged} flagged for review)`,
+        summary.staff.upserted
+      );
+    }
+
+    // Build staff -> branch lookup from latest roster (prefer Active staff over Inactive)
+    const rosterAll = await loadAllRoster();
+    const staffBranchMap = new Map<string, string>();
+    for (const r of rosterAll) {
+      if (r.is_active === false && staffBranchMap.has(normName(r.staff_name))) continue;
+      if (r.branch && r.branch !== 'Other') {
+        staffBranchMap.set(normName(r.staff_name), r.branch);
+      } else if (!staffBranchMap.has(normName(r.staff_name))) {
+        staffBranchMap.set(normName(r.staff_name), r.branch || 'Other');
+      }
+    }
+
+    // ── 2. Transfers List Sync (Gap-proof catch-up, up to 8 pages x 100) ──
+    const allFetchedAllots: CrmAllotmentSummary[] = [];
+    const existingStatusMap = new Map<string, string>();
+    const transferPageSize = Math.max(batchSize, 100);
+    const maxTransferPages = 8;
+
+    for (let pageNo = 1; pageNo <= maxTransferPages; pageNo++) {
+      const allotPage = await fetchCrmAllotmentsPage(token, {
+        pageNo,
+        pageSize: transferPageSize,
+      });
+      if (allotPage.rows.length === 0) break;
+
+      const pageAllotNos = allotPage.rows.map((r) => r.allotNo);
+      const { data: existingPage } = await admin
+        .from('shs_transfers')
+        .select('allot_no, psmi_sync_status')
+        .in('allot_no', pageAllotNos);
+
+      const pageExistingSet = new Set<string>();
+      for (const t of existingPage || []) {
+        existingStatusMap.set(t.allot_no, t.psmi_sync_status || 'PENDING');
+        pageExistingSet.add(t.allot_no);
+      }
+
+      allFetchedAllots.push(...allotPage.rows);
+
+      // Stop paginating once we reach a full page already synced in Supabase
+      if (pageExistingSet.size === allotPage.rows.length || pageNo >= allotPage.totalPages) {
+        break;
+      }
+    }
+
+    summary.transfers.fetched = allFetchedAllots.length;
+
+    const seenAllotNos = new Set<string>();
+    const transferRows = allFetchedAllots
+      .filter((r) => {
+        if (seenAllotNos.has(r.allotNo)) return false;
+        seenAllotNos.add(r.allotNo);
+        return true;
+      })
+      .map((r) => {
+        const sHq = isHqName(r.sender);
+        const rHq = isHqName(r.receiver);
+        const rawFromBranch = sHq ? 'HQ' : staffBranchMap.get(normName(r.sender)) || 'Other';
+        const rawToBranch = rHq ? 'HQ' : staffBranchMap.get(normName(r.receiver)) || 'Other';
+        const fromBranch = sHq ? 'HQ' : normalizeShsBranchName(rawFromBranch, r.allotTime);
+        const toBranch = rHq ? 'HQ' : normalizeShsBranchName(rawToBranch, r.allotTime);
+
+        const isPostCutoffHqOutbound = sHq && !rHq && r.allotTime >= CUTOFF_DATE;
+        if (isPostCutoffHqOutbound && !existingStatusMap.has(r.allotNo)) {
+          summary.transfers.stagedHqOutbounds += 1;
+        }
+
+        // Preserve existing psmi_sync_status; new HQ -> Branch outbounds stage as PENDING for review
+        const syncStatus =
+          existingStatusMap.get(r.allotNo) || (isPostCutoffHqOutbound ? 'PENDING' : 'SKIPPED');
+
+        return {
+          allot_no: r.allotNo,
+          allot_time: parseIsoOrNow(r.allotTime),
+          allot_status: r.allotStatus,
+          sender: r.sender || 'Unknown',
+          receiver: r.receiver || 'Unknown',
+          from_branch: fromBranch,
+          to_branch: toBranch,
+          is_from_hq: sHq,
+          is_cross_branch: !sHq && !rHq && fromBranch !== toBranch,
+          psmi_sync_status: syncStatus,
+        };
+      });
+
+    if (transferRows.length > 0) {
+      for (let i = 0; i < transferRows.length; i += 200) {
+        await admin
+          .from('shs_transfers')
+          .upsert(transferRows.slice(i, i + 200), { onConflict: 'allot_no' });
+      }
+      summary.transfers.upserted = transferRows.length;
+    }
+
+    await updateSyncState(
+      admin,
+      'transfers',
+      'SUCCESS',
+      `Synced ${summary.transfers.upserted} transfers (${summary.transfers.stagedHqOutbounds} new HQ outbounds staged for review)`,
+      summary.transfers.upserted
+    );
+
+    // ── 3. Transfer Details Delta Sync (prioritize HQ -> Branch outbounds first) ──
+    const [{ data: hqRecentForDetail }, { data: recentForDetail }] = await Promise.all([
+      admin
+        .from('shs_transfers')
+        .select('allot_no')
+        .eq('is_from_hq', true)
+        .order('allot_time', { ascending: false })
+        .limit(100),
+      admin
+        .from('shs_transfers')
+        .select('allot_no')
+        .order('allot_time', { ascending: false })
+        .limit(150),
+    ]);
+
+    const candidateAllots = Array.from(
+      new Set([
+        ...(hqRecentForDetail || []).map((r) => r.allot_no),
+        ...(recentForDetail || []).map((r) => r.allot_no),
+      ])
+    );
+    const { data: existingItemRows } = await admin
+      .from('shs_transfer_items')
+      .select('allot_no')
+      .in('allot_no', candidateAllots.length > 0 ? candidateAllots : ['__none__']);
+
+    const cachedDetailSet = new Set((existingItemRows || []).map((r) => r.allot_no));
+    const missingDetails = candidateAllots
+      .filter((a) => !cachedDetailSet.has(a))
+      .slice(0, detailLimit);
+
+    const allNewItemRows: any[] = [];
+    const processedDetailAllots: string[] = [];
+
+    for (let i = 0; i < missingDetails.length; i += 5) {
+      const chunk = missingDetails.slice(i, i + 5);
+      const results = await Promise.all(
+        chunk.map((allotNo) => fetchCrmOrderDetail(allotNo, token))
+      );
+
+      for (const detail of results) {
+        if (!detail) continue;
+        for (const eq of detail.serializedItems) {
+          allNewItemRows.push({
+            allot_no: detail.allotNo,
+            is_serialized: true,
+            serial_number: eq.sn,
+            paygo_no: eq.paygoNo || null,
+            sku: eq.sku,
+            quantity: eq.quantity || 1,
+            status: eq.status || detail.allotStatus,
+          });
+        }
+        for (const pt of detail.partsItems) {
+          allNewItemRows.push({
+            allot_no: detail.allotNo,
+            is_serialized: false,
+            serial_number: null,
+            paygo_no: null,
+            sku: pt.sku,
+            quantity: pt.quantity,
+            status: detail.allotStatus,
+          });
+        }
+        processedDetailAllots.push(detail.allotNo);
+        summary.details.processed += 1;
+      }
+    }
+
+    if (allNewItemRows.length > 0) {
+      for (let i = 0; i < allNewItemRows.length; i += 500) {
+        await admin.from('shs_transfer_items').insert(allNewItemRows.slice(i, i + 500));
+      }
+      summary.details.itemsInserted = allNewItemRows.length;
+    }
+    if (processedDetailAllots.length > 0) {
+      await admin
+        .from('shs_transfers')
+        .update({ scraped_at: new Date().toISOString() })
+        .in('allot_no', processedDetailAllots);
+    }
+
+    await updateSyncState(
+      admin,
+      'details',
+      'SUCCESS',
+      `Fetched details for ${summary.details.processed} orders (${summary.details.itemsInserted} line items)`,
+      summary.details.processed
+    );
+
+    // ── 4. Sales Orders Sync (Gap-proof catch-up, up to 10 pages x 100) ──
+    const allFetchedSales: CrmSaleRecord[] = [];
+    const salesPageSize = Math.max(batchSize, 100);
+    for (let pageNo = 1; pageNo <= 10; pageNo++) {
+      const salesPage = await fetchCrmSalesPage(token, {
+        pageNo,
+        pageSize: salesPageSize,
+      });
+      if (salesPage.rows.length === 0) break;
+
+      const pageOrderNos = salesPage.rows.map((s) => s.orderNo);
+      const { data: existingSales } = await admin
+        .from('shs_sales')
+        .select('order_no')
+        .in('order_no', pageOrderNos);
+
+      allFetchedSales.push(...salesPage.rows);
+
+      if ((existingSales?.length || 0) === salesPage.rows.length || pageNo >= salesPage.totalPages) {
+        break;
+      }
+    }
+    summary.sales.fetched = allFetchedSales.length;
+
+    const seenSaleNos = new Set<string>();
+    const saleRows = allFetchedSales
+      .filter((s) => {
+        if (seenSaleNos.has(s.orderNo)) return false;
+        seenSaleNos.add(s.orderNo);
+        return true;
+      })
+      .map((s) => ({
+        order_no: s.orderNo,
+        order_date: parseIsoOrNow(s.orderDate),
+        customer_name: s.customerName || null,
+        dsa_name: s.dsaName || 'Direct / Branch Sale',
+        branch: normalizeShsBranchName(s.branch, s.orderDate),
+        sn: s.sn || null,
+        product_name: s.productName || null,
+        product_detail: s.productDetail || null,
+        order_status: s.orderStatus || null,
+        amount_paid: s.amountPaid || 0,
+      }));
+
+    if (saleRows.length > 0) {
+      for (let i = 0; i < saleRows.length; i += 200) {
+        await admin.from('shs_sales').upsert(saleRows.slice(i, i + 200), { onConflict: 'order_no' });
+      }
+      summary.sales.upserted = saleRows.length;
+    }
+
+    await updateSyncState(
+      admin,
+      'sales',
+      'SUCCESS',
+      `Synced ${summary.sales.upserted} sales orders`,
+      summary.sales.upserted
+    );
+
+    // ── 5. After-Sales Sync (Gap-proof catch-up + detail SNs) ──
+    const allFetchedAs: CrmAftersalesRecord[] = [];
+    const existingAsSet = new Set<string>();
+    for (let pageNo = 1; pageNo <= 10; pageNo++) {
+      const asPage = await fetchCrmAftersalesPage(token, {
+        pageNo,
+        pageSize: 100,
+      });
+      if (asPage.rows.length === 0) break;
+
+      const pageAsNos = asPage.rows.map((a) => a.aftersalesOrderNo);
+      const { data: existingAs } = await admin
+        .from('shs_aftersales_records')
+        .select('aftersales_order_no, old_serial_number')
+        .in('aftersales_order_no', pageAsNos);
+
+      for (const ex of existingAs || []) {
+        if (ex.old_serial_number) existingAsSet.add(ex.aftersales_order_no);
+      }
+
+      allFetchedAs.push(...asPage.rows);
+
+      if ((existingAs?.length || 0) === asPage.rows.length || pageNo >= asPage.totalPages) {
+        break;
+      }
+    }
+    summary.aftersales.fetched = allFetchedAs.length;
+
+    // Fetch detail (oldSn, newSn, deviceSku) for records not yet enriched (capped at 25 per run for Vercel safety)
+    const needAsDetail = allFetchedAs
+      .filter((a) => a.id && !existingAsSet.has(a.aftersalesOrderNo))
+      .slice(0, 25);
+    const asDetailMap = new Map<
+      string,
+      { oldSn: string; newSn: string; deviceSku: string; returnLocation: string }
+    >();
+    for (let i = 0; i < needAsDetail.length; i += 5) {
+      const chunk = needAsDetail.slice(i, i + 5);
+      const dets = await Promise.all(chunk.map((a) => fetchCrmAftersalesDetail(a.id, token)));
+      chunk.forEach((a, idx) => {
+        if (dets[idx]) asDetailMap.set(a.aftersalesOrderNo, dets[idx]!);
+      });
+    }
+
+    const seenAsNos = new Set<string>();
+    const asRows = allFetchedAs
+      .filter((a) => {
+        if (seenAsNos.has(a.aftersalesOrderNo)) return false;
+        seenAsNos.add(a.aftersalesOrderNo);
+        return true;
+      })
+      .map((a) => {
+        const det = asDetailMap.get(a.aftersalesOrderNo);
+        const resolvedBranch =
+          a.branch ||
+          staffBranchMap.get(normName(a.dsaName)) ||
+          'Other';
+        return {
+          aftersales_order_no: a.aftersalesOrderNo,
+          sales_order_no: a.salesOrderNo || null,
+          application_date: parseIsoOrNow(a.applicationDate),
+          branch: normalizeShsBranchName(resolvedBranch, a.applicationDate),
+          customer_name: a.customerName || null,
+          dsa_name: a.dsaName || null,
+          business_manager: a.businessManager || null,
+          product_name: a.productName || null,
+          device_sku: det?.deviceSku || a.deviceSku || null,
+          old_serial_number: det?.oldSn || a.oldSerialNumber || null,
+          new_serial_number: det?.newSn || a.newSerialNumber || null,
+          work_order_type: a.workOrderType || 'Replacement device approval',
+          audit_status: a.auditStatus || null,
+          replacement_status: a.replacementStatus || null,
+          updated_at: ranAt,
+        };
+      });
+
+    if (asRows.length > 0) {
+      for (let i = 0; i < asRows.length; i += 200) {
+        await admin
+          .from('shs_aftersales_records')
+          .upsert(asRows.slice(i, i + 200), { onConflict: 'aftersales_order_no' });
+      }
+      summary.aftersales.upserted = asRows.length;
+    }
+
+    await updateSyncState(
+      admin,
+      'aftersales',
+      'SUCCESS',
+      `Synced ${summary.aftersales.upserted} after-sales records`,
+      summary.aftersales.upserted
+    );
+
+    summary.success = true;
+    return summary;
+  } catch (err: any) {
+    const isAuthErr = err instanceof CrmAuthError;
+    summary.needsTokenRefresh = isAuthErr;
+    summary.error = err?.message || 'CRM auto-sync failed';
+    await updateSyncState(admin, 'transfers', 'ERROR', summary.error!, 0);
+    return summary;
+  }
+}

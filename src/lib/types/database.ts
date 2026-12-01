@@ -12,15 +12,22 @@ export type UnitStatus =
   | 'IN_BRANCH'
   | 'SOLD'
   | 'DAMAGED_REPAIR'
-  | 'PENDING_SERIAL';
+  | 'PENDING_SERIAL'
+  | 'REPOSSESSED';
 
 export type TransactionType = 'INBOUND' | 'OUTBOUND';
 
 export type OutboundRoute = 'TB' | 'B2B' | 'B2C';
 
+export type ReturnReason =
+  | 'BRANCH_TRANSFER'
+  | 'FAULTY_REPLACEMENT'
+  | 'FAULTY_DEFECT'
+  | 'REPOSSESSED';
+
 export type ProductCategory = 'POWER_STATION' | 'SHS' | 'ACCESSORIES';
 
-export type UserRole = 'ADMIN' | 'VIEWER' | 'WAREHOUSE_MANAGER' | 'BRANCH_STAFF';
+export type UserRole = 'ADMIN' | 'VIEWER' | 'WAREHOUSE_MANAGER' | 'BRANCH_STAFF' | 'SCR';
 
 export type LocationType = 'WAREHOUSE' | 'BRANCH';
 
@@ -89,6 +96,12 @@ export interface Transaction {
   total_units_ordered?: number | null;
   is_donation?: boolean | null;
   donation_program?: string | null;
+  return_reason?: ReturnReason | null;
+  return_notes?: string | null;
+  linked_order_no?: string | null;
+  received_at?: string | null;
+  received_by?: string | null;
+  shipment_status?: string | null;
   created_at: string;
 }
 

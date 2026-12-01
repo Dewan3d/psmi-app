@@ -6,6 +6,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { Transaction } from '@/lib/types/database';
 
 // ── Helper: generate placeholder serial numbers ───────────────
@@ -23,6 +24,15 @@ export async function createInboundTransaction(data: {
   notes?: string;
   purchase_price?: number;
 }): Promise<{ data: Transaction | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'createInboundTransaction',
+    resourceTable: 'transactions',
+    resourceId: data.sku,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   if (data.serial_numbers.length === 0) {

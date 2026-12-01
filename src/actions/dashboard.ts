@@ -52,6 +52,7 @@ export async function getInventoryByLocation(): Promise<{
         SOLD: 0,
         DAMAGED_REPAIR: 0,
         PENDING_SERIAL: 0,
+        REPOSSESSED: 0,
       },
     });
   }

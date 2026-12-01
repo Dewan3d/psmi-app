@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 import { Product, ProductCategory, ModelGroup } from '@/lib/types/database';
 
 export async function createProduct(data: {
@@ -20,6 +21,14 @@ export async function createProduct(data: {
   cost_price?: number;
   retail_price?: number;
 }): Promise<{ data: Product | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'createProduct',
+    resourceTable: 'products',
+    resourceId: data.sku,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const { data: product, error } = await supabase

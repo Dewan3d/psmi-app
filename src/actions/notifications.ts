@@ -1,12 +1,13 @@
 'use server';
 
 // ============================================================
-// PSMI System — Notifications Server Action
+// PSMI System — Role-Segmented Notifications Server Action
 // ============================================================
-// Aggregates operational notifications:
-// 1. Issues / Alerts (Low stock thresholds & unverified sales orders)
-// 2. Inbound Onboardings (New shipments received or completed)
-// 3. Sales Conversions (Outbound orders verified and turned to sales)
+// - SCR users ONLY see notifications for their assigned branch
+//   (incoming shipments, pending claims, Ground Zero updates).
+// - HQ / Admin users see HQ operational notifications plus
+//   branch scan escalations (pending claims, accessory shortfalls,
+//   and Ground Zero submissions awaiting approval).
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
@@ -30,15 +31,153 @@ export async function getSystemNotifications(): Promise<{
   error: string | null;
 }> {
   try {
+    const authClient = await createClient();
+    const {
+      data: { user },
+    } = await authClient.auth.getUser();
+
+    if (!user) {
+      return { data: [], error: null };
+    }
+
     let supabase: any;
     try {
       supabase = createAdminClient();
     } catch {
-      supabase = await createClient();
+      supabase = authClient;
     }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, location_id, locations(name)')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    const role = String(profile?.role || 'VIEWER').toUpperCase();
+    const locationId: string | null = profile?.location_id || null;
+    const locationName: string = String(
+      (profile?.locations as { name?: string } | null)?.name || ''
+    ).trim();
 
     const notifications: AppNotification[] = [];
 
+    // ── SCR BRANCH-SCOPED NOTIFICATIONS ───────────────────────────
+    if (role === 'SCR') {
+      if (!locationId) {
+        return { data: [], error: null };
+      }
+
+      // 1. Incoming PENDING shipments headed to this SCR's branch
+      const { data: incoming } = await supabase
+        .from('transactions')
+        .select(`
+          id,
+          tracking_number,
+          return_reason,
+          created_at,
+          from_loc:locations!from_location_id(name)
+        `)
+        .eq('type', 'OUTBOUND')
+        .eq('to_location_id', locationId)
+        .eq('shipment_status', 'PENDING')
+        .order('created_at', { ascending: false })
+        .limit(10);
+
+      for (const sh of incoming || []) {
+        notifications.push({
+          id: `scr-incoming-${sh.id}`,
+          type: 'INBOUND',
+          title: 'Incoming Branch Shipment',
+          description: `${sh.tracking_number || 'Transfer'} from ${sh.from_loc?.name || 'HQ/Branch'} is IN_TRANSIT to ${locationName || 'your branch'}. Tap to receive.`,
+          timestamp: sh.created_at,
+          linkUrl: `/scan?mode=receive`,
+          severity: 'info',
+        });
+      }
+
+      // 2. Pending claims raised AGAINST this branch (needs this SCR's approval)
+      const { data: claimsAgainst } = await supabase
+        .from('branch_pending_claims')
+        .select(`
+          id,
+          serial_number,
+          created_at,
+          claiming_loc:locations!to_location_id(name)
+        `)
+        .eq('from_location_id', locationId)
+        .eq('status', 'PENDING_CLAIM')
+        .order('created_at', { ascending: false })
+        .limit(10);
+
+      for (const cl of claimsAgainst || []) {
+        notifications.push({
+          id: `scr-claim-against-${cl.id}`,
+          type: 'ALERT',
+          title: 'Action Needed: Stock Claim Request',
+          description: `${cl.claiming_loc?.name || 'Another branch'} claimed serial ${cl.serial_number} from your branch. Approve or reject in Receive.`,
+          timestamp: cl.created_at,
+          linkUrl: `/scan?mode=receive`,
+          severity: 'warning',
+        });
+      }
+
+      // 3. Claims raised BY this branch that were resolved (Approved / Rejected)
+      const { data: myClaims } = await supabase
+        .from('branch_pending_claims')
+        .select(`
+          id,
+          serial_number,
+          status,
+          resolved_at,
+          created_at
+        `)
+        .eq('to_location_id', locationId)
+        .in('status', ['APPROVED', 'REJECTED'])
+        .order('resolved_at', { ascending: false })
+        .limit(8);
+
+      for (const cl of myClaims || []) {
+        const approved = cl.status === 'APPROVED';
+        notifications.push({
+          id: `scr-claim-resolved-${cl.id}-${cl.status}`,
+          type: approved ? 'SALE_VERIFIED' : 'ALERT',
+          title: approved ? 'Claim Approved' : 'Claim Rejected',
+          description: `Your claim for serial ${cl.serial_number} was ${approved ? 'approved and added to your branch' : 'rejected'}.`,
+          timestamp: cl.resolved_at || cl.created_at,
+          linkUrl: `/scan?mode=receive`,
+          severity: approved ? 'success' : 'critical',
+        });
+      }
+
+      // 4. Ground Zero verification updates for this branch
+      if (locationName) {
+        const { data: gzUpdates } = await supabase
+          .from('ground_zero_verifications')
+          .select('id, sku, status, reviewed_at, created_at')
+          .ilike('branch', locationName)
+          .in('status', ['APPROVED', 'REJECTED'])
+          .order('reviewed_at', { ascending: false })
+          .limit(6);
+
+        for (const gz of gzUpdates || []) {
+          const approved = gz.status === 'APPROVED';
+          notifications.push({
+            id: `scr-gz-${gz.id}-${gz.status}`,
+            type: approved ? 'SALE_VERIFIED' : 'ALERT',
+            title: approved ? 'Verify Mode Approved' : 'Verify Mode Needs Recheck',
+            description: `SKU ${gz.sku} verification for ${locationName} was ${approved ? 'approved by Admin' : 'rejected — please re-verify'}.`,
+            timestamp: gz.reviewed_at || gz.created_at,
+            linkUrl: `/shs/ground-zero`,
+            severity: approved ? 'success' : 'warning',
+          });
+        }
+      }
+
+      notifications.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      return { data: notifications.slice(0, 20), error: null };
+    }
+
+    // ── HQ / ADMIN NOTIFICATIONS ──────────────────────────────────
     // 1. Fetch Inbound transactions (Recent onboardings)
     const { data: recentInbounds } = await supabase
       .from('transactions')
@@ -168,6 +307,104 @@ export async function getSystemNotifications(): Promise<{
           severity: 'warning',
         });
       }
+    }
+
+    // 5. Branch Scan Escalations: HQ Returns + Pending Claims + Accessory Shortfalls + Pending Ground Zero Verifications
+    const { data: hqReturns } = await supabase
+      .from('transactions')
+      .select(`
+        id,
+        tracking_number,
+        return_reason,
+        linked_order_no,
+        created_at,
+        from_loc:locations!from_location_id(name),
+        to_loc:locations!to_location_id(name, type)
+      `)
+      .in('return_reason', ['FAULTY_REPLACEMENT', 'FAULTY_DEFECT', 'REPOSSESSED'])
+      .eq('shipment_status', 'PENDING')
+      .order('created_at', { ascending: false })
+      .limit(6);
+
+    for (const hr of hqReturns || []) {
+      const reasonLabel =
+        hr.return_reason === 'REPOSSESSED'
+          ? 'Repossessed Return'
+          : hr.return_reason === 'FAULTY_REPLACEMENT'
+            ? 'Customer Replacement Return'
+            : 'Faulty Device Return';
+      notifications.push({
+        id: `hq-return-${hr.id}`,
+        type: 'ALERT',
+        title: `Incoming ${reasonLabel}`,
+        description: `${hr.tracking_number || 'Shipment'} from ${hr.from_loc?.name || 'Branch'} → ${hr.to_loc?.name || 'HQ'}${hr.linked_order_no ? ` (Order ${hr.linked_order_no})` : ''}.`,
+        timestamp: hr.created_at,
+        linkUrl: `/scan?mode=receive`,
+        severity: hr.return_reason === 'REPOSSESSED' ? 'warning' : 'info',
+      });
+    }
+
+    const { data: openClaims } = await supabase
+      .from('branch_pending_claims')
+      .select(`
+        id,
+        serial_number,
+        created_at,
+        claiming_loc:locations!to_location_id(name),
+        from_loc:locations!from_location_id(name)
+      `)
+      .eq('status', 'PENDING_CLAIM')
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    for (const cl of openClaims || []) {
+      notifications.push({
+        id: `hq-claim-${cl.id}`,
+        type: 'ALERT',
+        title: 'Pending Branch Claim',
+        description: `${cl.claiming_loc?.name || 'Branch'} claimed ${cl.serial_number} from ${cl.from_loc?.name || 'unknown branch'}.`,
+        timestamp: cl.created_at,
+        linkUrl: `/scan?mode=receive`,
+        severity: 'warning',
+      });
+    }
+
+    const { data: shortfalls } = await supabase
+      .from('transaction_accessory_items')
+      .select('id, sku, sent_qty, received_qty, discrepancy_qty, created_at')
+      .neq('discrepancy_qty', 0)
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    for (const sf of shortfalls || []) {
+      notifications.push({
+        id: `hq-shortfall-${sf.id}`,
+        type: 'ALERT',
+        title: 'Accessory Shortfall Flagged',
+        description: `SKU ${sf.sku}: sent ${sf.sent_qty}, received ${sf.received_qty ?? 0}.`,
+        timestamp: sf.created_at,
+        linkUrl: `/scan?mode=receive`,
+        severity: 'critical',
+      });
+    }
+
+    const { data: pendingGz } = await supabase
+      .from('ground_zero_verifications')
+      .select('id, branch, sku, created_at')
+      .eq('status', 'PENDING_REVIEW')
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    for (const gz of pendingGz || []) {
+      notifications.push({
+        id: `hq-gz-pending-${gz.id}`,
+        type: 'ALERT',
+        title: 'Ground Zero Verification Submitted',
+        description: `${gz.branch} submitted verification for ${gz.sku} — awaiting Admin approval.`,
+        timestamp: gz.created_at,
+        linkUrl: `/shs/ground-zero`,
+        severity: 'info',
+      });
     }
 
     // Sort combined notifications newest first

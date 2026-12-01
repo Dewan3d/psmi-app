@@ -1,0 +1,1019 @@
+[
+  {
+    "allot_no": "RK202611120192",
+    "allot_time": "2026-11-12 07:21:52",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611110162",
+    "allot_time": "2026-11-11 09:15:47",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 0,
+    "parts_count": 2
+  },
+  {
+    "allot_no": "RK202611110036",
+    "allot_time": "2026-11-11 02:34:36",
+    "sender": "Central Warehouse",
+    "receiver": "Saka Abimbola Aminat",
+    "to_branch": "ILORIN",
+    "units_count": 45,
+    "parts_count": 105
+  },
+  {
+    "allot_no": "RK202611100108",
+    "allot_time": "2026-11-10 05:13:03",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 6,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202611090135",
+    "allot_time": "2026-11-09 07:32:42",
+    "sender": "Central Warehouse",
+    "receiver": "Ariwoola Taiwo Olanrewaju",
+    "to_branch": "Lagos HQ",
+    "units_count": 0,
+    "parts_count": 1
+  },
+  {
+    "allot_no": "RK202611090130",
+    "allot_time": "2026-11-09 07:32:08",
+    "sender": "Central Warehouse",
+    "receiver": "Ariwoola Taiwo Olanrewaju",
+    "to_branch": "Lagos HQ",
+    "units_count": 1,
+    "parts_count": 1
+  },
+  {
+    "allot_no": "RK202611090129",
+    "allot_time": "2026-11-09 07:25:31",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611090066",
+    "allot_time": "2026-11-09 04:32:08",
+    "sender": "Lagos HQ",
+    "receiver": "Ajayi Babatunde Timothy",
+    "to_branch": "EKITI",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611090030",
+    "allot_time": "2026-11-09 02:59:26",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202611090020",
+    "allot_time": "2026-11-09 02:21:03",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 30,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202611070043",
+    "allot_time": "2026-11-06 09:10:08",
+    "sender": "Central Warehouse",
+    "receiver": "Victoria Patrick Egbe",
+    "to_branch": "Akwanga",
+    "units_count": 0,
+    "parts_count": 1
+  },
+  {
+    "allot_no": "RK202611060196",
+    "allot_time": "2026-11-06 09:08:57",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202611060193",
+    "allot_time": "2026-11-06 08:34:38",
+    "sender": "Central Warehouse",
+    "receiver": "Dewan Rotshak",
+    "to_branch": "Lagos HQ",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202611060057",
+    "allot_time": "2026-11-06 03:53:42",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 8,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611060056",
+    "allot_time": "2026-11-06 03:37:26",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 494,
+    "parts_count": 900
+  },
+  {
+    "allot_no": "RK202611060041",
+    "allot_time": "2026-11-06 02:45:05",
+    "sender": "Central Warehouse",
+    "receiver": "Dabo Joy Oluwakemi",
+    "to_branch": "Ijebu ode",
+    "units_count": 20,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202611060037",
+    "allot_time": "2026-11-06 02:39:35",
+    "sender": "Central Warehouse",
+    "receiver": "OLADELE ROSELINE TEMILOLA",
+    "to_branch": "ABEOKUTA",
+    "units_count": 45,
+    "parts_count": 50
+  },
+  {
+    "allot_no": "RK202611060034",
+    "allot_time": "2026-11-06 02:10:45",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611060035",
+    "allot_time": "2026-11-06 02:02:02",
+    "sender": "Central Warehouse",
+    "receiver": "Dabo Joy Oluwakemi",
+    "to_branch": "Ijebu ode",
+    "units_count": 0,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202611060001",
+    "allot_time": "2026-11-05 09:51:24",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 0,
+    "parts_count": 4
+  },
+  {
+    "allot_no": "RK202611050011",
+    "allot_time": "2026-11-04 11:02:54",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan Maxwell- Gii",
+    "to_branch": "BADAGRY",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611040071",
+    "allot_time": "2026-11-03 10:46:30",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 0,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202611030165",
+    "allot_time": "2026-11-03 07:11:19",
+    "sender": "Central Warehouse",
+    "receiver": "Israel Fadairo Ayobami",
+    "to_branch": "Sango ota",
+    "units_count": 25,
+    "parts_count": 70
+  },
+  {
+    "allot_no": "RK202611030163",
+    "allot_time": "2026-11-03 07:02:53",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 40,
+    "parts_count": 60
+  },
+  {
+    "allot_no": "RK202611030097",
+    "allot_time": "2026-11-03 03:58:15",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 21
+  },
+  {
+    "allot_no": "RK202611030017",
+    "allot_time": "2026-11-02 10:49:56",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan Maxwell- Gii",
+    "to_branch": "BADAGRY",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202611020134",
+    "allot_time": "2026-11-02 09:58:00",
+    "sender": "Central Warehouse",
+    "receiver": "Ariwoola Taiwo Olanrewaju",
+    "to_branch": "Lagos HQ",
+    "units_count": 1,
+    "parts_count": 2
+  },
+  {
+    "allot_no": "RK202611020030",
+    "allot_time": "2026-11-02 03:54:59",
+    "sender": "Lagos HQ",
+    "receiver": "Adesola Daniel",
+    "to_branch": "Akure",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610290173",
+    "allot_time": "2026-10-29 09:07:14",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan Maxwell- Gii",
+    "to_branch": "BADAGRY",
+    "units_count": 2,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610290166",
+    "allot_time": "2026-10-29 08:59:22",
+    "sender": "Central Warehouse",
+    "receiver": "Barakat Olayiwola",
+    "to_branch": "IBADAN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610280107",
+    "allot_time": "2026-10-28 02:42:02",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan Maxwell- Gii",
+    "to_branch": "BADAGRY",
+    "units_count": 0,
+    "parts_count": 19
+  },
+  {
+    "allot_no": "RK202610270034",
+    "allot_time": "2026-10-26 11:33:33",
+    "sender": "Central Warehouse",
+    "receiver": "Racheal Enoch Daniel",
+    "to_branch": "SABO",
+    "units_count": 0,
+    "parts_count": 25
+  },
+  {
+    "allot_no": "RK202610260264",
+    "allot_time": "2026-10-26 08:43:42",
+    "sender": "Central Warehouse",
+    "receiver": "Patience Ochefu Olohi",
+    "to_branch": "Gwagwalada",
+    "units_count": 0,
+    "parts_count": 5
+  },
+  {
+    "allot_no": "RK202610260257",
+    "allot_time": "2026-10-26 08:42:11",
+    "sender": "Central Warehouse",
+    "receiver": "Joseph Ojoma",
+    "to_branch": "MAKURDI",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202610260214",
+    "allot_time": "2026-10-26 07:58:28",
+    "sender": "Central Warehouse",
+    "receiver": "Dabo Joy Oluwakemi",
+    "to_branch": "Ijebu ode",
+    "units_count": 30,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202610260190",
+    "allot_time": "2026-10-26 07:13:11",
+    "sender": "Central Warehouse",
+    "receiver": "Victoria Patrick Egbe",
+    "to_branch": "Akwanga",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202610260170",
+    "allot_time": "2026-10-26 06:17:49",
+    "sender": "Central Warehouse",
+    "receiver": "Barakat Olayiwola",
+    "to_branch": "IBADAN",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202610260160",
+    "allot_time": "2026-10-26 06:06:04",
+    "sender": "Central Warehouse",
+    "receiver": "Patience Ochefu Olohi",
+    "to_branch": "Gwagwalada",
+    "units_count": 0,
+    "parts_count": 15
+  },
+  {
+    "allot_no": "RK202610260091",
+    "allot_time": "2026-10-26 04:34:28",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610260065",
+    "allot_time": "2026-10-26 03:29:10",
+    "sender": "Central Warehouse",
+    "receiver": "Israel Fadairo Ayobami",
+    "to_branch": "Sango ota",
+    "units_count": 20,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202610250056",
+    "allot_time": "2026-10-25 05:19:38",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202610230207",
+    "allot_time": "2026-10-23 09:42:27",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 0,
+    "parts_count": 150
+  },
+  {
+    "allot_no": "RK202610230206",
+    "allot_time": "2026-10-23 09:26:22",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 520,
+    "parts_count": 620
+  },
+  {
+    "allot_no": "RK202610230117",
+    "allot_time": "2026-10-23 05:15:42",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610230106",
+    "allot_time": "2026-10-23 05:02:01",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 24
+  },
+  {
+    "allot_no": "RK202610230048",
+    "allot_time": "2026-10-23 02:27:02",
+    "sender": "Central Warehouse",
+    "receiver": "Alli Fatimah Eyitayo",
+    "to_branch": "ILORIN",
+    "units_count": 0,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202610230047",
+    "allot_time": "2026-10-23 02:13:59",
+    "sender": "Central Warehouse",
+    "receiver": "Adebomi Olubunmi Elizabeth",
+    "to_branch": "EKITI",
+    "units_count": 0,
+    "parts_count": 40
+  },
+  {
+    "allot_no": "RK202610220144",
+    "allot_time": "2026-10-22 06:05:17",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 30,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202610220070",
+    "allot_time": "2026-10-22 04:02:52",
+    "sender": "Central Warehouse",
+    "receiver": "Adesola Daniel",
+    "to_branch": "Akure",
+    "units_count": 0,
+    "parts_count": 11
+  },
+  {
+    "allot_no": "RK202610210206",
+    "allot_time": "2026-10-21 09:27:06",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 24
+  },
+  {
+    "allot_no": "RK202610210053",
+    "allot_time": "2026-10-20 13:12:29",
+    "sender": "Central Warehouse",
+    "receiver": "Adebomi Olubunmi Elizabeth",
+    "to_branch": "EKITI",
+    "units_count": 0,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202610210003",
+    "allot_time": "2026-10-20 10:06:00",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 5,
+    "parts_count": 5
+  },
+  {
+    "allot_no": "RK202610210002",
+    "allot_time": "2026-10-20 10:04:57",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 30
+  },
+  {
+    "allot_no": "RK202610210001",
+    "allot_time": "2026-10-20 09:57:07",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 30,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610200085",
+    "allot_time": "2026-10-20 05:16:21",
+    "sender": "Lagos HQ",
+    "receiver": "Omotayo Samuel",
+    "to_branch": "BADAGRY",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610200071",
+    "allot_time": "2026-10-20 04:06:36",
+    "sender": "Central Warehouse",
+    "receiver": "Alli Fatimah Eyitayo",
+    "to_branch": "ILORIN",
+    "units_count": 140,
+    "parts_count": 190
+  },
+  {
+    "allot_no": "RK202610200061",
+    "allot_time": "2026-10-20 03:23:16",
+    "sender": "Central Warehouse",
+    "receiver": "Adebomi Olubunmi Elizabeth",
+    "to_branch": "EKITI",
+    "units_count": 210,
+    "parts_count": 250
+  },
+  {
+    "allot_no": "RK202610190106",
+    "allot_time": "2026-10-19 06:52:33",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan Maxwell- Gii",
+    "to_branch": "BADAGRY",
+    "units_count": 0,
+    "parts_count": 5
+  },
+  {
+    "allot_no": "RK202610190095",
+    "allot_time": "2026-10-19 06:51:59",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610190027",
+    "allot_time": "2026-10-19 02:45:07",
+    "sender": "Central Warehouse",
+    "receiver": "Adesola Daniel",
+    "to_branch": "Akure",
+    "units_count": 0,
+    "parts_count": 2
+  },
+  {
+    "allot_no": "RK202610180010",
+    "allot_time": "2026-10-17 11:05:18",
+    "sender": "Central Warehouse",
+    "receiver": "Musa Bwada Habibu",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202610170070",
+    "allot_time": "2026-10-17 05:07:01",
+    "sender": "Central Warehouse",
+    "receiver": "Adesola Daniel",
+    "to_branch": "Akure",
+    "units_count": 0,
+    "parts_count": 13
+  },
+  {
+    "allot_no": "RK202610160174",
+    "allot_time": "2026-10-16 07:37:21",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 2,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610150059",
+    "allot_time": "2026-10-15 05:24:13",
+    "sender": "Central Warehouse",
+    "receiver": "Saka Abimbola Aminat",
+    "to_branch": "ILORIN",
+    "units_count": 40,
+    "parts_count": 75
+  },
+  {
+    "allot_no": "RK202610150055",
+    "allot_time": "2026-10-15 05:05:19",
+    "sender": "Central Warehouse",
+    "receiver": "Dabo Joy Oluwakemi",
+    "to_branch": "Ijebu ode",
+    "units_count": 65,
+    "parts_count": 55
+  },
+  {
+    "allot_no": "RK202610150035",
+    "allot_time": "2026-10-15 03:11:38",
+    "sender": "Central Warehouse",
+    "receiver": "Adesola Daniel",
+    "to_branch": "Akure",
+    "units_count": 150,
+    "parts_count": 210
+  },
+  {
+    "allot_no": "RK202610150012",
+    "allot_time": "2026-10-14 11:27:58",
+    "sender": "Central Warehouse",
+    "receiver": "Jonathan",
+    "to_branch": "Maraba",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610150005",
+    "allot_time": "2026-10-14 10:11:46",
+    "sender": "Central Warehouse",
+    "receiver": "Ibikunle Blessing Opeyemi",
+    "to_branch": "Ondo Town",
+    "units_count": 150,
+    "parts_count": 180
+  },
+  {
+    "allot_no": "RK202610140139",
+    "allot_time": "2026-10-14 09:47:10",
+    "sender": "Central Warehouse",
+    "receiver": "Alabi Sulayman",
+    "to_branch": "Ore",
+    "units_count": 45,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610140125",
+    "allot_time": "2026-10-14 08:27:07",
+    "sender": "Central Warehouse",
+    "receiver": "Alabi Sulayman",
+    "to_branch": "Ore",
+    "units_count": 105,
+    "parts_count": 210
+  },
+  {
+    "allot_no": "RK202610140104",
+    "allot_time": "2026-10-14 06:54:57",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610140100",
+    "allot_time": "2026-10-14 06:35:48",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 0,
+    "parts_count": 103
+  },
+  {
+    "allot_no": "RK202610140099",
+    "allot_time": "2026-10-14 06:22:07",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 17,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130122",
+    "allot_time": "2026-10-13 06:20:41",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 8,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130104",
+    "allot_time": "2026-10-13 06:05:54",
+    "sender": "Central Warehouse",
+    "receiver": "Ibikunle Blessing Opeyemi",
+    "to_branch": "Ondo Town",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130092",
+    "allot_time": "2026-10-13 05:37:46",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 4,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130091",
+    "allot_time": "2026-10-13 05:24:51",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 60
+  },
+  {
+    "allot_no": "RK202610130076",
+    "allot_time": "2026-10-13 04:59:20",
+    "sender": "Central Warehouse",
+    "receiver": "Dabo Joy Oluwakemi",
+    "to_branch": "Ijebu ode",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130062",
+    "allot_time": "2026-10-13 04:18:43",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 0,
+    "parts_count": 1
+  },
+  {
+    "allot_no": "RK202610130043",
+    "allot_time": "2026-10-13 03:50:54",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 4,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130039",
+    "allot_time": "2026-10-13 03:46:18",
+    "sender": "Central Warehouse",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 4,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610130035",
+    "allot_time": "2026-10-13 03:39:47",
+    "sender": "Lagos HQ",
+    "receiver": "Sunday Chindo",
+    "to_branch": "Suleja",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610120095",
+    "allot_time": "2026-10-12 09:49:38",
+    "sender": "Central Warehouse",
+    "receiver": "Ogunleye Feranmi Justinah",
+    "to_branch": "Ogbomoso",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610120085",
+    "allot_time": "2026-10-12 09:10:52",
+    "sender": "Central Warehouse",
+    "receiver": "Israel Fadairo Ayobami",
+    "to_branch": "Sango ota",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610120083",
+    "allot_time": "2026-10-12 08:17:28",
+    "sender": "Central Warehouse",
+    "receiver": "Israel Fadairo Ayobami",
+    "to_branch": "Sango ota",
+    "units_count": 55,
+    "parts_count": 76
+  },
+  {
+    "allot_no": "RK202610120028",
+    "allot_time": "2026-10-12 04:27:12",
+    "sender": "Central Warehouse",
+    "receiver": "Joy uyo Egbunu",
+    "to_branch": "Auchi Okpella",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610120027",
+    "allot_time": "2026-10-12 04:26:00",
+    "sender": "Central Warehouse",
+    "receiver": "Philomena Kosin",
+    "to_branch": "Uromi",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610090079",
+    "allot_time": "2026-10-09 06:42:23",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202610080086",
+    "allot_time": "2026-10-08 08:56:24",
+    "sender": "Central Warehouse",
+    "receiver": "Godson Zephaniah John",
+    "to_branch": "KEFFI",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080085",
+    "allot_time": "2026-10-08 08:52:23",
+    "sender": "Lagos HQ",
+    "receiver": "Barakat Olayiwola",
+    "to_branch": "IBADAN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080082",
+    "allot_time": "2026-10-08 08:35:04",
+    "sender": "Central Warehouse",
+    "receiver": "Barakat Olayiwola",
+    "to_branch": "IBADAN",
+    "units_count": 12,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080047",
+    "allot_time": "2026-10-08 04:53:46",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 0,
+    "parts_count": 690
+  },
+  {
+    "allot_no": "RK202610080046",
+    "allot_time": "2026-10-08 04:30:50",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 3,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080045",
+    "allot_time": "2026-10-08 04:20:28",
+    "sender": "Central Warehouse",
+    "receiver": "Enore Faith Obauyojie",
+    "to_branch": "BENIN",
+    "units_count": 441,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080031",
+    "allot_time": "2026-10-08 03:02:36",
+    "sender": "Central Warehouse",
+    "receiver": "Ariwoola Taiwo Olanrewaju",
+    "to_branch": "Lagos HQ",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610080030",
+    "allot_time": "2026-10-08 02:54:56",
+    "sender": "Central Warehouse",
+    "receiver": "Ariwoola Taiwo Olanrewaju",
+    "to_branch": "Lagos HQ",
+    "units_count": 0,
+    "parts_count": 1
+  },
+  {
+    "allot_no": "RK202610080002",
+    "allot_time": "2026-10-07 10:01:18",
+    "sender": "Central Warehouse",
+    "receiver": "Alli Fatimah Eyitayo",
+    "to_branch": "ILORIN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610070078",
+    "allot_time": "2026-10-07 07:48:57",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 1,
+    "parts_count": 2
+  },
+  {
+    "allot_no": "RK202610070072",
+    "allot_time": "2026-10-07 07:29:21",
+    "sender": "Central Warehouse",
+    "receiver": "OLADELE ROSELINE TEMILOLA",
+    "to_branch": "ABEOKUTA",
+    "units_count": 0,
+    "parts_count": 15
+  },
+  {
+    "allot_no": "RK202610070070",
+    "allot_time": "2026-10-07 07:20:41",
+    "sender": "Central Warehouse",
+    "receiver": "OLADELE ROSELINE TEMILOLA",
+    "to_branch": "ABEOKUTA",
+    "units_count": 60,
+    "parts_count": 75
+  },
+  {
+    "allot_no": "RK202610070003",
+    "allot_time": "2026-10-06 10:33:35",
+    "sender": "Central Warehouse",
+    "receiver": "Alli Fatimah Eyitayo",
+    "to_branch": "ILORIN",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610060070",
+    "allot_time": "2026-10-06 06:32:27",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 2,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610060063",
+    "allot_time": "2026-10-06 06:02:04",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 0,
+    "parts_count": 38
+  },
+  {
+    "allot_no": "RK202610060033",
+    "allot_time": "2026-10-06 02:10:12",
+    "sender": "Central Warehouse",
+    "receiver": "Saka Abimbola Aminat",
+    "to_branch": "ILORIN",
+    "units_count": 5,
+    "parts_count": 10
+  },
+  {
+    "allot_no": "RK202610050049",
+    "allot_time": "2026-10-05 08:04:52",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 0,
+    "parts_count": 25
+  },
+  {
+    "allot_no": "RK202610050046",
+    "allot_time": "2026-10-05 07:59:18",
+    "sender": "Central Warehouse",
+    "receiver": "Tolulope Omolara",
+    "to_branch": "Abule-Egba",
+    "units_count": 35,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610050033",
+    "allot_time": "2026-10-05 07:02:34",
+    "sender": "Lagos HQ",
+    "receiver": "Ibikunle Blessing Opeyemi",
+    "to_branch": "Ondo Town",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610020122",
+    "allot_time": "2026-10-02 09:01:15",
+    "sender": "Central Warehouse",
+    "receiver": "Israel Fadairo Ayobami",
+    "to_branch": "Sango ota",
+    "units_count": 5,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202610020087",
+    "allot_time": "2026-10-02 06:42:26",
+    "sender": "Lagos HQ",
+    "receiver": "Adebomi Olubunmi Elizabeth",
+    "to_branch": "EKITI",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202609300064",
+    "allot_time": "2026-09-30 03:06:49",
+    "sender": "Central Warehouse",
+    "receiver": "Emmanuel David Ngbedeojo",
+    "to_branch": "Lafia",
+    "units_count": 1,
+    "parts_count": 0
+  },
+  {
+    "allot_no": "RK202609290097",
+    "allot_time": "2026-09-29 09:31:51",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 0,
+    "parts_count": 5
+  },
+  {
+    "allot_no": "RK202609290096",
+    "allot_time": "2026-09-29 09:11:28",
+    "sender": "Central Warehouse",
+    "receiver": "Otunla Oluwatosin Emmanuel",
+    "to_branch": "Ikorodu",
+    "units_count": 35,
+    "parts_count": 20
+  },
+  {
+    "allot_no": "RK202609290012",
+    "allot_time": "2026-09-29 01:39:50",
+    "sender": "Lagos HQ",
+    "receiver": "Jibrin Ojochenemi Peter",
+    "to_branch": "AYINGBA",
+    "units_count": 1,
+    "parts_count": 0
+  }
+]

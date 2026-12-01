@@ -14,8 +14,11 @@ import { Profile, UserRole } from '@/lib/types/database';
 interface UserContextValue {
   profile: Profile | null;
   role: UserRole | null;
+  locationId: string | null;
   isAdmin: boolean;
   isViewer: boolean;
+  isScr: boolean;
+  canScan: boolean;
   loading: boolean;
   refetch: () => Promise<void>;
 }
@@ -23,8 +26,11 @@ interface UserContextValue {
 const UserContext = createContext<UserContextValue>({
   profile: null,
   role: null,
+  locationId: null,
   isAdmin: false,
   isViewer: false,
+  isScr: false,
+  canScan: false,
   loading: true,
   refetch: async () => {},
 });
@@ -54,16 +60,22 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   }, [loadUser]);
 
   const role = profile?.role || null;
+  const locationId = profile?.location_id || null;
   const isAdmin = role === 'ADMIN';
   const isViewer = role === 'VIEWER';
+  const isScr = role === 'SCR';
+  const canScan = isAdmin || isScr;
 
   return (
     <UserContext.Provider
       value={{
         profile,
         role,
+        locationId,
         isAdmin,
         isViewer,
+        isScr,
+        canScan,
         loading,
         refetch: loadUser,
       }}

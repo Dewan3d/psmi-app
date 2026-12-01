@@ -6,6 +6,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { Location } from '@/lib/types/database';
 
 export async function createLocation(data: {
@@ -13,6 +14,14 @@ export async function createLocation(data: {
   type: 'WAREHOUSE' | 'BRANCH';
   address?: string;
 }): Promise<{ data: Location | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'createLocation',
+    resourceTable: 'locations',
+    resourceId: data.name,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const { data: location, error } = await supabase

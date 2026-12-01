@@ -10,6 +10,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { requireAccess } from '@/lib/auth/require-access';
 import {
   AftersalesReplacement,
   AftersalesReplacementItem,
@@ -33,6 +34,14 @@ export interface CreateReplacementInput {
 export async function createAftersalesReplacement(
   input: CreateReplacementInput
 ): Promise<{ data: AftersalesReplacement | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'createAftersalesReplacement',
+    resourceTable: 'aftersales_replacements',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   if (!input.customer_name?.trim()) {

@@ -59,15 +59,62 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // If user is on an auth page but already authenticated, redirect to dashboard
+  // If user is on an auth page but already authenticated, redirect appropriately
   if (
     isAuthenticated &&
     (request.nextUrl.pathname.startsWith('/login') ||
       request.nextUrl.pathname.startsWith('/register'))
   ) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle();
+
     const url = request.nextUrl.clone();
-    url.pathname = '/';
+    url.pathname = profile?.role === 'SCR' ? '/shs/records' : '/';
     return NextResponse.redirect(url);
+  }
+
+  // Enforce strict route allow-list for SCR users (SHS own branch stock, Verify Mode, and /scan only)
+  if (isAuthenticated && !isAuthPage) {
+    const pathname = request.nextUrl.pathname;
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, location_id, locations(name)')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profile?.role === 'SCR') {
+      const assignedLocName = String(
+        (profile.locations as unknown as { name?: string } | null)?.name || ''
+      )
+        .trim()
+        .toLowerCase();
+
+      let isOwnBranchRoute = false;
+      if (pathname.startsWith('/shs/') && assignedLocName) {
+        const seg = decodeURIComponent(pathname.slice('/shs/'.length).split('/')[0] || '')
+          .trim()
+          .toLowerCase();
+        if (seg && seg === assignedLocName) {
+          isOwnBranchRoute = true;
+        }
+      }
+
+      const isAllowedForScr =
+        pathname === '/shs/records' ||
+        pathname.startsWith('/shs/ground-zero') ||
+        pathname.startsWith('/shs/wallets') ||
+        pathname.startsWith('/scan') ||
+        isOwnBranchRoute;
+
+      if (!isAllowedForScr) {
+        const url = request.nextUrl.clone();
+        url.pathname = '/shs/records';
+        return NextResponse.redirect(url);
+      }
+    }
   }
 
   return supabaseResponse;

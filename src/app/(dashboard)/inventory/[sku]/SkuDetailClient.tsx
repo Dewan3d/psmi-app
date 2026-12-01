@@ -150,6 +150,12 @@ const statusConfig: Record<
     textClass: 'text-orange-700',
     icon: Clock,
   },
+  REPOSSESSED: {
+    label: 'Repossessed',
+    bgClass: 'bg-purple-100',
+    textClass: 'text-purple-700',
+    icon: AlertTriangle,
+  },
 };
 
 export default function SkuDetailClient({
@@ -236,6 +242,7 @@ export default function SkuDetailClient({
     SOLD: 0,
     DAMAGED_REPAIR: 0,
     PENDING_SERIAL: 0,
+    REPOSSESSED: 0,
   };
   for (const u of units) {
     statusBreakdown[u.status as UnitStatus]++;

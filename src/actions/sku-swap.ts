@@ -8,6 +8,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 import { UnitStatus, SkuSwapResult } from '@/lib/types/database';
 
 // Statuses that allow SKU swaps
@@ -123,6 +124,15 @@ export async function swapUnitSku(data: {
   data: { old_sku: string; new_sku: string } | null;
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'swapUnitSku',
+    resourceTable: 'inventory_units',
+    resourceId: data.serial_number,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const trimmed = data.serial_number.trim();

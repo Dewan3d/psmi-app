@@ -1,0 +1,530 @@
+// ============================================================
+// Bluetti CRM API Client (Native Next.js fetch — Vercel-Safe)
+// ============================================================
+
+const CRM_BASE = 'https://gwpry.bluettipower.com/api/blugohire';
+const DETAIL_API_ENDPOINT = `${CRM_BASE}/repertory/allot/detail`;
+const ALLOT_PAGE_ENDPOINT = `${CRM_BASE}/repertory/allot/page`;
+const SALES_PAGE_ENDPOINT = `${CRM_BASE}/order/page`;
+const AFTERSALES_PAGE_ENDPOINT = `${CRM_BASE}/afterSalesManage/page`;
+const STAFF_PAGE_ENDPOINT = `${CRM_BASE}/userCustomer/page`;
+
+function buildCrmHeaders(token: string, jsonBody = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    authorization: token.trim(),
+    'x-app-key': '17C10D66B85BCB6F56D587FAA5B',
+    'x-os': 'web',
+    accept: 'application/json, text/plain, */*',
+    referer: 'https://mgt.bluettipower.com/',
+    'user-agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  };
+  if (jsonBody) {
+    headers['content-type'] = 'application/json';
+  }
+  return headers;
+}
+
+export class CrmAuthError extends Error {
+  constructor(message = 'Bluetti CRM session token expired or unauthorized (401).') {
+    super(message);
+    this.name = 'CrmAuthError';
+  }
+}
+
+function checkAuthFailure(res: Response, body?: any) {
+  if (res.status === 401 || res.status === 403) {
+    throw new CrmAuthError(`CRM HTTP ${res.status}: token expired or invalid.`);
+  }
+  if (
+    body &&
+    (body.code === 401 ||
+      body.code === 803 ||
+      body.code === 10001 ||
+      body.msgCode === 401 ||
+      body.msgCode === 803 ||
+      body.msgCode === 'UNAUTHORIZED')
+  ) {
+    throw new CrmAuthError(
+      body.message || 'Bluetti CRM session token expired (code 803). Refreshing token is required.'
+    );
+  }
+}
+
+// ── 1. Allotment Detail (existing) ───────────────────────────
+export interface ScrapedOrderDetail {
+  allotNo: string;
+  allotTime: string;
+  allotStatus: string;
+  sender: string;
+  receiver: string;
+  transferType: string;
+  serializedItems: Array<{
+    sn: string;
+    paygoNo: string;
+    sku: string;
+    quantity: number;
+    status: string;
+  }>;
+  partsItems: Array<{
+    sku: string;
+    quantity: number;
+  }>;
+}
+
+export async function fetchCrmOrderDetail(
+  allotNo: string,
+  token: string
+): Promise<ScrapedOrderDetail | null> {
+  const url = `${DETAIL_API_ENDPOINT}?allotNo=${encodeURIComponent(allotNo.trim())}`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: buildCrmHeaders(token, false),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    if (!res.ok || !body?.data) return null;
+    const d = body.data;
+
+    return {
+      allotNo: d.allotNo || allotNo,
+      allotTime: d.allotTime || '',
+      allotStatus: d.allotStatusMessage || '',
+      sender: d.fromName || '',
+      receiver: d.toName || '',
+      transferType: d.allotTypeMessage || '',
+      serializedItems: (d.equipmentList || [])
+        .map((eq: any) => ({
+          sn: String(eq.sn || '').trim(),
+          paygoNo: String(eq.paygo_no || eq.payGoNo || '').trim(),
+          sku: String(eq.sku || '').trim(),
+          quantity: Number(eq.receivedQuantity ?? eq.actualQuantity ?? 1),
+          status: String(eq.receivedStatusMessage || '').trim(),
+        }))
+        .filter((x: any) => Boolean(x.sn)),
+      partsItems: (d.partsList || [])
+        .map((pt: any) => ({
+          sku: String(pt.sku || '').trim(),
+          quantity: Number(
+            pt.receivedQuantity ?? pt.actualQuantity ?? pt.applyForQuantity ?? 0
+          ),
+        }))
+        .filter((x: any) => Boolean(x.sku) && x.quantity > 0),
+    };
+  } catch (err) {
+    if (err instanceof CrmAuthError) throw err;
+    console.error(`Error fetching CRM order detail for ${allotNo}:`, err);
+    return null;
+  }
+}
+
+// ── 2. Transfers / Allotments List Page ──────────────────────
+export interface CrmAllotmentSummary {
+  allotNo: string;
+  allotTime: string;
+  allotStatus: string;
+  sender: string;
+  receiver: string;
+  transferType: string;
+  quantity: number;
+}
+
+export async function fetchCrmAllotmentsPage(
+  token: string,
+  opts: {
+    pageNo?: number;
+    pageSize?: number;
+    allotStartTime?: string;
+    allotEndTime?: string;
+  } = {}
+): Promise<{ rows: CrmAllotmentSummary[]; total: number; totalPages: number }> {
+  const res = await fetch(ALLOT_PAGE_ENDPOINT, {
+    method: 'POST',
+    headers: buildCrmHeaders(token, true),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({
+      allotNo: '',
+      allotStartTime: opts.allotStartTime || '',
+      allotEndTime: opts.allotEndTime || '',
+      allotType: '',
+      repertoryIOType: '',
+      warehousesId: '',
+      allotStatus: '',
+      sku: '',
+      payGoNo: '',
+      sn: '',
+      pageNo: opts.pageNo ?? 1,
+      pageSize: opts.pageSize ?? 50,
+    }),
+  });
+
+  const body = res.ok ? await res.json() : null;
+  checkAuthFailure(res, body);
+  if (!res.ok || !body?.data) {
+    throw new Error(`Failed to fetch CRM allotments page (HTTP ${res.status})`);
+  }
+
+  const content: any[] = body.data.content || [];
+  const rows: CrmAllotmentSummary[] = content
+    .map((r) => ({
+      allotNo: String(r.allotNo || '').trim(),
+      allotTime: String(r.allotTime || r.creTime || '').trim(),
+      allotStatus: String(r.allotStatusMessage || '').trim(),
+      sender: String(r.fromName || '').trim(),
+      receiver: String(r.toName || '').trim(),
+      transferType: String(r.allotTypeMessage || '').trim(),
+      quantity: Number(r.number || 0),
+    }))
+    .filter((r) => Boolean(r.allotNo));
+
+  return {
+    rows,
+    total: Number(body.data.totalElements || rows.length),
+    totalPages: Number(body.data.totalPages || 1),
+  };
+}
+
+// ── 3. Sales Orders List Page ────────────────────────────────
+export interface CrmSaleRecord {
+  orderNo: string;
+  orderDate: string;
+  customerName: string;
+  dsaName: string;
+  commissionName: string;
+  branch: string;
+  sn: string;
+  productName: string;
+  productDetail: string;
+  orderStatus: string;
+  amountPaid: number;
+}
+
+export async function fetchCrmSalesPage(
+  token: string,
+  opts: {
+    pageNo?: number;
+    pageSize?: number;
+    startTime?: string;
+    endTime?: string;
+  } = {}
+): Promise<{ rows: CrmSaleRecord[]; total: number; totalPages: number }> {
+  const res = await fetch(SALES_PAGE_ENDPOINT, {
+    method: 'POST',
+    headers: buildCrmHeaders(token, true),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({
+      orderNo: '',
+      sn: '',
+      contractNo: '',
+      startTime: opts.startTime || '',
+      endTime: opts.endTime || '',
+      orderStatus: '',
+      commissionUid: '',
+      serviceId: '',
+      payGoNo: '',
+      flag: '',
+      deviceModel: '',
+      dotId: '',
+      firstPaymentStartTime: '',
+      firstPaymentEndTime: '',
+      paymentEndTime: '',
+      minDay: '',
+      maxDay: '',
+      pageNo: opts.pageNo ?? 1,
+      pageSize: opts.pageSize ?? 50,
+    }),
+  });
+
+  const body = res.ok ? await res.json() : null;
+  checkAuthFailure(res, body);
+  if (!res.ok || !body?.data) {
+    throw new Error(`Failed to fetch CRM sales page (HTTP ${res.status})`);
+  }
+
+  const content: any[] = body.data.content || [];
+  const rows: CrmSaleRecord[] = content
+    .map((r) => {
+      const goodsBO = r.goGoodsBO || {};
+      const detailList: any[] = goodsBO.goGoodsDetailBOList || [];
+      const productDetail =
+        detailList.length > 0
+          ? detailList
+            .map(
+              (d) =>
+                `${String(d.goodsDetailSku || '').trim()}*${Number(d.goodsDetailQuantity || 1)}`
+            )
+            .filter(Boolean)
+            .join(',')
+          : String(r.goodsDetail || '').trim();
+
+      return {
+        orderNo: String(r.orderNo || '').trim(),
+        orderDate: String(r.orderDate || r.creTime || '').trim(),
+        customerName: String(r.name || '').trim(),
+        dsaName: String(r.serviceName || r.commissionName || '').trim(),
+        commissionName: String(r.commissionName || '').trim(),
+        branch: String(r.dotName || '').trim(),
+        sn: String(r.sn || '').trim(),
+        productName: String(goodsBO.goodsName || r.product || '').trim(),
+        productDetail,
+        orderStatus: String(r.orderStatusText || '').trim(),
+        amountPaid: Number(r.amountPaid || 0),
+      };
+    })
+    .filter((r) => Boolean(r.orderNo));
+
+  return {
+    rows,
+    total: Number(body.data.totalElements || rows.length),
+    totalPages: Number(body.data.totalPages || 1),
+  };
+}
+
+// ── 4. After-Sales Management List Page & Detail ─────────────
+export interface CrmAftersalesRecord {
+  id: string;
+  aftersalesOrderNo: string;
+  salesOrderNo: string;
+  applicationDate: string;
+  branch: string;
+  customerName: string;
+  dsaName: string;
+  businessManager: string;
+  productName: string;
+  deviceSku: string;
+  oldSerialNumber: string;
+  newSerialNumber: string;
+  workOrderType: string;
+  auditStatus: string;
+  replacementStatus: string;
+}
+
+const AFTERSALES_DETAIL_ENDPOINT = `${CRM_BASE}/afterSalesManage/detail`;
+
+function mapAftersalesStatus(status: unknown): string {
+  const n = Number(status);
+  if (n === 2) return 'Approved';
+  if (n === 1) return 'Pending Audit';
+  if (n === 3 || n === 4) return 'Rejected / Closed';
+  return status !== null && status !== undefined && String(status) !== '' ? String(status) : '';
+}
+
+function mapAftersalesState(state: unknown): string {
+  const n = Number(state);
+  if (n === 2) return 'Completed';
+  if (n === 1) return 'In Progress';
+  if (n === 0) return 'Not Started';
+  return state !== null && state !== undefined && String(state) !== '' ? String(state) : '';
+}
+
+export async function fetchCrmAftersalesDetail(
+  id: string,
+  token: string
+): Promise<{
+  oldSn: string;
+  newSn: string;
+  deviceSku: string;
+  returnLocation: string;
+} | null> {
+  if (!id) return null;
+  try {
+    const res = await fetch(`${AFTERSALES_DETAIL_ENDPOINT}?id=${encodeURIComponent(id)}`, {
+      method: 'GET',
+      headers: buildCrmHeaders(token, false),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    });
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    const d = body?.data;
+    if (!d) return null;
+
+    const goodsDetail: any[] = Array.isArray(d.goodsDetail) ? d.goodsDetail : [];
+    const primaryDevice =
+      goodsDetail.find((g) => Number(g.goodsDetailType) === 1) || goodsDetail[0];
+
+    return {
+      oldSn: String(d.oldSn || '').trim(),
+      newSn: String(d.newSn || '').trim(),
+      deviceSku: String(primaryDevice?.goodsDetailSku || '').trim(),
+      returnLocation: String(d.returnLocation || '').trim(),
+    };
+  } catch (err) {
+    if (err instanceof CrmAuthError) throw err;
+    return null;
+  }
+}
+
+export async function fetchCrmAftersalesPage(
+  token: string,
+  opts: {
+    pageNo?: number;
+    pageSize?: number;
+    startTime?: string;
+    endTime?: string;
+  } = {}
+): Promise<{ rows: CrmAftersalesRecord[]; total: number; totalPages: number }> {
+  const res = await fetch(AFTERSALES_PAGE_ENDPOINT, {
+    method: 'POST',
+    headers: buildCrmHeaders(token, true),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({
+      afterSalesType: '',
+      cerByName: '',
+      externalCustomerId: '',
+      customerName: '',
+      goodsName: '',
+      orderNo: '',
+      status: '',
+      startTime: opts.startTime || '',
+      endTime: opts.endTime || '',
+      pageNo: opts.pageNo ?? 1,
+      pageSize: opts.pageSize ?? 50,
+      totalPage: 0,
+    }),
+  });
+
+  const body = res.ok ? await res.json() : null;
+  checkAuthFailure(res, body);
+  if (!res.ok || !body?.data) {
+    throw new Error(`Failed to fetch CRM after-sales page (HTTP ${res.status})`);
+  }
+
+  const content: any[] = body.data.content || [];
+  const rows: CrmAftersalesRecord[] = content
+    .map((r) => ({
+      id: String(r.id || '').trim(),
+      aftersalesOrderNo: String(
+        r.afterSalesNo || r.afterSalesOrderNo || r.workOrderNo || r.id || ''
+      ).trim(),
+      salesOrderNo: String(r.orderNo || r.salesOrderNo || '').trim(),
+      applicationDate: String(r.creTime || r.applicationDate || r.createTime || '').trim(),
+      branch: String(r.dotName || r.branch || r.siteName || '').trim(),
+      customerName: String(r.customerName || '').trim(),
+      dsaName: String(r.commissionName || r.serviceName || r.salesRepName || '').trim(),
+      businessManager: String(r.creByName || r.cerByName || r.businessManager || '').trim(),
+      productName: String(r.goodsName || r.productName || '').trim(),
+      deviceSku: String(r.sku || r.deviceSku || '').trim(),
+      oldSerialNumber: String(r.oldSn || r.sn || r.oldSerialNumber || '').trim(),
+      newSerialNumber: String(r.newSn || r.replaceSn || r.newSerialNumber || '').trim(),
+      workOrderType: String(
+        r.afterSalesTypeText || r.afterSalesTypeMessage || r.workOrderType || ''
+      ).trim(),
+      auditStatus: String(
+        r.auditStatusMessage || r.statusMessage || mapAftersalesStatus(r.status)
+      ).trim(),
+      replacementStatus: String(
+        r.replaceStatusMessage || r.replacementStatus || mapAftersalesState(r.state)
+      ).trim(),
+    }))
+    .filter((r) => Boolean(r.aftersalesOrderNo));
+
+  return {
+    rows,
+    total: Number(body.data.totalElements || rows.length),
+    totalPages: Number(body.data.totalPages || 1),
+  };
+}
+
+// ── 5. Staff Roster (Customer Management -> SCR&DSA) ─────────
+export interface CrmStaffMember {
+  crmUid: string;
+  crmCode: string;
+  staffName: string;
+  branch: string;
+  telephone: string | null;
+  crmRole: 'SCR' | 'DSA' | 'SCR,DSA';
+  isActive: boolean;
+}
+
+export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]> {
+  const byKey = new Map<string, CrmStaffMember>();
+  const pageSize = 500;
+
+  const fetchPage = async (pageNo: number) => {
+    const res = await fetch(STAFF_PAGE_ENDPOINT, {
+      method: 'POST',
+      headers: buildCrmHeaders(token, true),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({
+        customerNatureList: [10, 11],
+        pageNo,
+        pageSize,
+      }),
+    });
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    if (!res.ok || !body?.data) return { content: [] as any[], totalPages: 1 };
+    return {
+      content: (body.data.content || []) as any[],
+      totalPages: Number(body.data.totalPages || 1),
+    };
+  };
+
+  const first = await fetchPage(1);
+  const allRows: any[] = [...first.content];
+
+  // Fetch remaining pages in parallel batches of 3 (typically 5-6 total pages for ~2,600 staff)
+  const totalPages = Math.min(first.totalPages, 20);
+  for (let p = 2; p <= totalPages; p += 3) {
+    const batchNums: number[] = [];
+    for (let k = p; k < p + 3 && k <= totalPages; k++) batchNums.push(k);
+    const pages = await Promise.all(batchNums.map((n) => fetchPage(n)));
+    for (const pg of pages) {
+      allRows.push(...pg.content);
+    }
+  }
+
+  for (const r of allRows) {
+    const name = String(r.name || '').trim();
+    if (!name) continue;
+    const uid = String(r.uid || r.id || '').trim();
+    const crmCode = String(r.no || '').trim();
+    // Use CRM "Sales Outlet" (dot) as the authoritative branch
+    const salesOutlet = String(r.dot || '').trim();
+    const natures: number[] = Array.isArray(r.customerNature) ? r.customerNature : [];
+    const hasScr = natures.includes(10);
+    const hasDsa = natures.includes(11);
+    const crmRole: 'SCR' | 'DSA' | 'SCR,DSA' =
+      hasScr && hasDsa ? 'SCR,DSA' : hasScr ? 'SCR' : 'DSA';
+    const isActive =
+      r.enable === 1 ||
+      (r.enable !== 0 && String(r.enableName || '').toLowerCase() !== 'abnormal');
+
+    const dedupeKey = crmCode || uid || `${name.toLowerCase()}:::${salesOutlet.toLowerCase()}`;
+    const prev = byKey.get(dedupeKey);
+    if (prev) {
+      if (prev.crmRole !== crmRole) {
+        prev.crmRole = 'SCR,DSA';
+      }
+      if ((!prev.branch || prev.branch === 'Other') && salesOutlet) {
+        prev.branch = salesOutlet;
+      }
+      if (!prev.telephone && r.telephone) {
+        prev.telephone = String(r.telephone).trim();
+      }
+      if (isActive) prev.isActive = true;
+    } else {
+      byKey.set(dedupeKey, {
+        crmUid: uid,
+        crmCode,
+        staffName: name,
+        branch: salesOutlet || 'Other',
+        telephone: r.telephone ? String(r.telephone).trim() : null,
+        crmRole,
+        isActive,
+      });
+    }
+  }
+
+  return Array.from(byKey.values());
+}

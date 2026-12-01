@@ -23,8 +23,10 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { getSystemNotifications, AppNotification, NotificationType } from '@/actions/notifications';
+import { useUser } from './user-context';
 
 export function NotificationBellPopover() {
+  const { isScr } = useUser();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(false);
@@ -182,7 +184,7 @@ export function NotificationBellPopover() {
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Inbound
+              {isScr ? 'Incoming' : 'Inbound'}
             </button>
             <button
               onClick={() => setActiveTab('SALE_VERIFIED')}
@@ -192,7 +194,7 @@ export function NotificationBellPopover() {
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Sales
+              {isScr ? 'Approved' : 'Sales'}
             </button>
           </div>
 
@@ -274,11 +276,12 @@ export function NotificationBellPopover() {
           {/* Footer */}
           <div className="p-2.5 border-t border-slate-100 bg-slate-50/70 text-center">
             <Link
-              href="/dashboard/low-stock"
+              href={isScr ? '/scan?mode=receive' : '/dashboard/low-stock'}
               onClick={() => setIsOpen(false)}
               className="text-[11px] font-semibold text-slate-600 hover:text-indigo-600 inline-flex items-center gap-1"
             >
-              View Full Alerts & Thresholds <ExternalLink className="w-3 h-3" />
+              {isScr ? 'Open Branch Receive & Claims' : 'View Full Alerts & Thresholds'}{' '}
+              <ExternalLink className="w-3 h-3" />
             </Link>
           </div>
         </div>

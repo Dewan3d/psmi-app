@@ -7,6 +7,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { Profile, UserRole } from '@/lib/types/database';
+import { requireAccess, logAuditEvent } from '@/lib/auth/require-access';
 
 export type UserProfileWithAuth = Profile & {
   location_name?: string;
@@ -173,6 +174,18 @@ export async function approveUser(data: {
   location_id?: string;
 }): Promise<{ error: string | null; success?: boolean }> {
   try {
+    const auth = await requireAccess({
+      roles: ['ADMIN'],
+      actionName: 'approveUser',
+      resourceTable: 'profiles',
+      resourceId: data.user_id,
+    });
+    if (!auth.ok) return { error: auth.error };
+
+    if (data.role === 'SCR' && !data.location_id) {
+      return { error: 'SCR users must be assigned to a specific branch location.' };
+    }
+
     const adminSupabase = createAdminClient();
 
     // 1. Update auth user metadata
@@ -220,6 +233,14 @@ export async function rejectUser(data: {
   user_id: string;
 }): Promise<{ error: string | null; success?: boolean }> {
   try {
+    const auth = await requireAccess({
+      roles: ['ADMIN'],
+      actionName: 'rejectUser',
+      resourceTable: 'profiles',
+      resourceId: data.user_id,
+    });
+    if (!auth.ok) return { error: auth.error };
+
     const adminSupabase = createAdminClient();
 
     // Delete profile first
@@ -241,9 +262,16 @@ export async function updateUserRole(data: {
   user_id: string;
   new_role: UserRole;
 }): Promise<{ error: string | null }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'updateUserRole',
+    resourceTable: 'profiles',
+    resourceId: data.user_id,
+  });
+  if (!auth.ok) return { error: auth.error };
 
-  const { error } = await supabase
+  const admin = createAdminClient();
+  const { error } = await admin
     .from('profiles')
     .update({ role: data.new_role })
     .eq('id', data.user_id);
@@ -252,23 +280,85 @@ export async function updateUserRole(data: {
     return { error: error.message };
   }
 
+  await logAuditEvent({
+    tableName: 'profiles',
+    recordId: data.user_id,
+    action: 'UPDATE',
+    userId: auth.user.userId,
+    newData: { role: data.new_role },
+  });
+
   return { error: null };
 }
 
 export async function assignUserLocation(data: {
   user_id: string;
-  location_id: string;
+  location_id: string | null;
 }): Promise<{ error: string | null }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'assignUserLocation',
+    resourceTable: 'profiles',
+    resourceId: data.user_id,
+  });
+  if (!auth.ok) return { error: auth.error };
 
-  const { error } = await supabase
+  const admin = createAdminClient();
+  const { error } = await admin
     .from('profiles')
-    .update({ location_id: data.location_id })
+    .update({ location_id: data.location_id || null })
     .eq('id', data.user_id);
 
   if (error) {
     return { error: error.message };
   }
+
+  await logAuditEvent({
+    tableName: 'profiles',
+    recordId: data.user_id,
+    action: 'UPDATE',
+    userId: auth.user.userId,
+    newData: { location_id: data.location_id || null },
+  });
+
+  return { error: null };
+}
+
+export async function updateUserRoleAndLocation(data: {
+  user_id: string;
+  role: UserRole;
+  location_id: string | null;
+}): Promise<{ error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'updateUserRoleAndLocation',
+    resourceTable: 'profiles',
+    resourceId: data.user_id,
+  });
+  if (!auth.ok) return { error: auth.error };
+
+  if (data.role === 'SCR' && !data.location_id) {
+    return { error: 'SCR users must be assigned to a specific branch location.' };
+  }
+
+  const admin = createAdminClient();
+  const { error } = await admin
+    .from('profiles')
+    .update({
+      role: data.role,
+      location_id: data.location_id || null,
+    })
+    .eq('id', data.user_id);
+
+  if (error) return { error: error.message };
+
+  await logAuditEvent({
+    tableName: 'profiles',
+    recordId: data.user_id,
+    action: 'UPDATE',
+    userId: auth.user.userId,
+    newData: { role: data.role, location_id: data.location_id || null },
+  });
 
   return { error: null };
 }
@@ -285,6 +375,18 @@ export async function inviteUser(data: {
   emailSent?: boolean;
 }> {
   try {
+    const auth = await requireAccess({
+      roles: ['ADMIN'],
+      actionName: 'inviteUser',
+      resourceTable: 'profiles',
+      resourceId: data.email,
+    });
+    if (!auth.ok) return { error: auth.error };
+
+    if (data.role === 'SCR' && !data.location_id) {
+      return { error: 'SCR users must be assigned to a specific branch location.' };
+    }
+
     const adminSupabase = createAdminClient();
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://psmi-app.vercel.app';
     const redirectTo = `${siteUrl}/set-password`;
