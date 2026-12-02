@@ -2378,7 +2378,10 @@ async function computeHqOutboundsLogInternal(): Promise<{
   });
 
   // Paginate items per chunk of 30 orders in 1 parallel wave (cannot hit PostgREST 1,000-row cap)
-  const itemsByAllot = new Map<string, { units: number; parts: number; skuCounts: Map<string, number> }>();
+  const itemsByAllot = new Map<
+    string,
+    { units: number; parts: number; skuCounts: Map<string, number>; seenSns: Set<string> }
+  >();
   const allotNos = validHq.map((t) => String(t.allot_no).trim()).filter(Boolean);
   const chunks: string[][] = [];
   for (let i = 0; i < allotNos.length; i += 30) {
@@ -2392,7 +2395,7 @@ async function computeHqOutboundsLogInternal(): Promise<{
           (from, to) =>
             admin
               .from('shs_transfer_items')
-              .select('allot_no, is_serialized, sku, quantity, status')
+              .select('allot_no, is_serialized, serial_number, sku, quantity, status')
               .in('allot_no', chunk)
               .order('id', { ascending: true })
               .range(from, to),
@@ -2408,12 +2411,15 @@ async function computeHqOutboundsLogInternal(): Promise<{
         const aNo = String(it.allot_no || '').trim();
         let b = itemsByAllot.get(aNo);
         if (!b) {
-          b = { units: 0, parts: 0, skuCounts: new Map() };
+          b = { units: 0, parts: 0, skuCounts: new Map(), seenSns: new Set() };
           itemsByAllot.set(aNo, b);
         }
         const sku = canonicalizeSku(it.sku);
         const qty = Math.max(1, Number(it.quantity) || 1);
         if (it.is_serialized) {
+          const snKey = String(it.serial_number || '').trim().toUpperCase();
+          if (snKey && b.seenSns.has(snKey)) continue;
+          if (snKey) b.seenSns.add(snKey);
           b.units += 1;
           if (sku) b.skuCounts.set(sku, (b.skuCounts.get(sku) || 0) + 1);
         } else {

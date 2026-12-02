@@ -354,15 +354,22 @@ export async function uploadShsTransfersAction(formData: FormData): Promise<{
         );
 
         const itemsToInsert: any[] = [];
+        const scrapedAllots: string[] = [];
         for (const detail of results) {
           if (!detail) continue;
           newlyScraped++;
+          scrapedAllots.push(detail.allotNo);
 
+          const seenSns = new Set<string>();
           for (const eq of detail.serializedItems) {
+            const snClean = String(eq.sn || '').trim();
+            const snKey = snClean.toUpperCase();
+            if (!snClean || seenSns.has(snKey)) continue;
+            seenSns.add(snKey);
             itemsToInsert.push({
               allot_no: detail.allotNo,
               is_serialized: true,
-              serial_number: eq.sn,
+              serial_number: snClean,
               paygo_no: eq.paygoNo,
               sku: eq.sku,
               quantity: eq.quantity || 1,
@@ -370,20 +377,28 @@ export async function uploadShsTransfersAction(formData: FormData): Promise<{
             });
           }
 
+          const partsBySku = new Map<string, number>();
           for (const pt of detail.partsItems) {
+            const skuClean = String(pt.sku || '').trim().toUpperCase();
+            const qty = Number(pt.quantity || 0);
+            if (!skuClean || qty <= 0) continue;
+            partsBySku.set(skuClean, (partsBySku.get(skuClean) || 0) + qty);
+          }
+          for (const [skuClean, qty] of partsBySku.entries()) {
             itemsToInsert.push({
               allot_no: detail.allotNo,
               is_serialized: false,
               serial_number: null,
               paygo_no: null,
-              sku: pt.sku,
-              quantity: pt.quantity,
+              sku: skuClean,
+              quantity: qty,
               status: 'Received',
             });
           }
         }
 
-        if (itemsToInsert.length > 0) {
+        if (scrapedAllots.length > 0 && itemsToInsert.length > 0) {
+          await admin.from('shs_transfer_items').delete().in('allot_no', scrapedAllots);
           await admin.from('shs_transfer_items').insert(itemsToInsert);
         }
       }

@@ -23,6 +23,7 @@ import {
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import {
   buildLiveBranchLedgerSnapshot,
+  invalidateShsCloudSnapshots,
   replayLiveShsLedger,
 } from '@/lib/shs/live-ledger-engine';
 
@@ -612,35 +613,38 @@ async function runShsAutoSyncWithToken(
     );
 
     // ── 3. Transfer Details Delta Sync (prioritize HQ -> Branch outbounds first) ──
+    // IMPORTANT: Query embedded `shs_transfer_items(count)` directly on `shs_transfers`
+    // (1 row per order, max 250 rows — CANNOT hit PostgREST's 1,000-row line-item cap!)
     const [{ data: hqRecentForDetail }, { data: recentForDetail }] = await Promise.all([
       admin
         .from('shs_transfers')
-        .select('allot_no')
+        .select('allot_no, allot_status, shs_transfer_items(count)')
         .eq('is_from_hq', true)
         .order('allot_time', { ascending: false })
         .limit(100),
       admin
         .from('shs_transfers')
-        .select('allot_no')
+        .select('allot_no, allot_status, shs_transfer_items(count)')
         .order('allot_time', { ascending: false })
         .limit(150),
     ]);
 
-    const candidateAllots = Array.from(
-      new Set([
-        ...(hqRecentForDetail || []).map((r) => r.allot_no),
-        ...(recentForDetail || []).map((r) => r.allot_no),
-      ])
-    );
-    const { data: existingItemRows } = await admin
-      .from('shs_transfer_items')
-      .select('allot_no')
-      .in('allot_no', candidateAllots.length > 0 ? candidateAllots : ['__none__']);
+    const seenCandidate = new Set<string>();
+    const missingDetails: string[] = [];
+    for (const r of [...(hqRecentForDetail || []), ...(recentForDetail || [])] as any[]) {
+      const aNo = String(r.allot_no || '').trim();
+      if (!aNo || seenCandidate.has(aNo)) continue;
+      seenCandidate.add(aNo);
 
-    const cachedDetailSet = new Set((existingItemRows || []).map((r) => r.allot_no));
-    const missingDetails = candidateAllots
-      .filter((a) => !cachedDetailSet.has(a))
-      .slice(0, detailLimit);
+      const st = String(r.allot_status || '').trim().toLowerCase();
+      if (st === 'draft' || st === 'reject inventory entry' || st === 'rejected') continue;
+
+      const existingCount = Number(r.shs_transfer_items?.[0]?.count || 0);
+      if (existingCount === 0) {
+        missingDetails.push(aNo);
+        if (missingDetails.length >= detailLimit) break;
+      }
+    }
 
     const allNewItemRows: any[] = [];
     const processedDetailAllots: string[] = [];
@@ -653,44 +657,79 @@ async function runShsAutoSyncWithToken(
 
       for (const detail of results) {
         if (!detail) continue;
+
+        // Deduplicate serialized items by SN within the order
+        const seenSns = new Set<string>();
         for (const eq of detail.serializedItems) {
+          const snClean = String(eq.sn || '').trim();
+          const snKey = snClean.toUpperCase();
+          if (!snClean || seenSns.has(snKey)) continue;
+          seenSns.add(snKey);
           allNewItemRows.push({
             allot_no: detail.allotNo,
             is_serialized: true,
-            serial_number: eq.sn,
+            serial_number: snClean,
             paygo_no: eq.paygoNo || null,
             sku: eq.sku,
             quantity: eq.quantity || 1,
             status: eq.status || detail.allotStatus,
           });
         }
+
+        // Collapse non-serialized accessories to 1 row per (allot_no, sku)
+        const partsBySku = new Map<string, number>();
         for (const pt of detail.partsItems) {
+          const skuClean = String(pt.sku || '').trim().toUpperCase();
+          const qty = Number(pt.quantity || 0);
+          if (!skuClean || qty <= 0) continue;
+          partsBySku.set(skuClean, (partsBySku.get(skuClean) || 0) + qty);
+        }
+        for (const [skuClean, qty] of partsBySku.entries()) {
           allNewItemRows.push({
             allot_no: detail.allotNo,
             is_serialized: false,
             serial_number: null,
             paygo_no: null,
-            sku: pt.sku,
-            quantity: pt.quantity,
+            sku: skuClean,
+            quantity: qty,
             status: detail.allotStatus,
           });
         }
+
         processedDetailAllots.push(detail.allotNo);
         summary.details.processed += 1;
       }
     }
 
-    if (allNewItemRows.length > 0) {
-      for (let i = 0; i < allNewItemRows.length; i += 500) {
-        await admin.from('shs_transfer_items').insert(allNewItemRows.slice(i, i + 500));
+    // Idempotent write: clear any pre-existing rows for these orders BEFORE inserting
+    if (processedDetailAllots.length > 0 && allNewItemRows.length > 0) {
+      const { error: delErr } = await admin
+        .from('shs_transfer_items')
+        .delete()
+        .in('allot_no', processedDetailAllots);
+      if (delErr) {
+        console.error('[auto-sync] Failed clearing pre-existing shs_transfer_items:', delErr.message);
+      } else {
+        for (let i = 0; i < allNewItemRows.length; i += 500) {
+          const { error: insErr } = await admin
+            .from('shs_transfer_items')
+            .insert(allNewItemRows.slice(i, i + 500));
+          if (insErr) {
+            console.error('[auto-sync] Failed inserting shs_transfer_items:', insErr.message);
+          } else {
+            summary.details.itemsInserted += Math.min(500, allNewItemRows.length - i);
+          }
+        }
       }
-      summary.details.itemsInserted = allNewItemRows.length;
     }
     if (processedDetailAllots.length > 0) {
       await admin
         .from('shs_transfers')
         .update({ scraped_at: new Date().toISOString() })
         .in('allot_no', processedDetailAllots);
+    }
+    if (summary.details.itemsInserted > 0) {
+      await invalidateShsCloudSnapshots(['hq_outbounds_log_v1', 'analytics_aggregates_v1']);
     }
 
     await updateSyncState(

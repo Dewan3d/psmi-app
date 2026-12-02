@@ -9,6 +9,7 @@
 // ============================================================
 
 import { createAdminClient } from '@/lib/supabase/admin';
+import { fetchAllParallel } from '@/lib/shs/live-ledger-engine';
 
 export interface CrmRecordsOverview {
   counts: {
@@ -125,12 +126,19 @@ export async function getCrmTransfersPageAction(opts: {
 
   const countMap = new Map<string, { sn: number; parts: number }>();
   if (allotNos.length > 0) {
-    const { data: items } = await admin
-      .from('shs_transfer_items')
-      .select('allot_no, is_serialized, quantity')
-      .in('allot_no', allotNos);
+    const items = await fetchAllParallel(
+      (iFrom, iTo) =>
+        admin
+          .from('shs_transfer_items')
+          .select('allot_no, is_serialized, quantity')
+          .in('allot_no', allotNos)
+          .order('id', { ascending: true })
+          .range(iFrom, iTo),
+      2,
+      1000
+    );
 
-    for (const it of items || []) {
+    for (const it of items) {
       const cur = countMap.get(it.allot_no) || { sn: 0, parts: 0 };
       if (it.is_serialized) {
         cur.sn += 1;
