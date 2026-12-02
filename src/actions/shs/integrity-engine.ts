@@ -2056,6 +2056,10 @@ export async function getShsAnalyticsDataAction(
     }
   }
 
+  let scrAccessories = 0;
+  let tseAccessories = 0;
+  let dsaAccessories = 0;
+
   if (detailsMap) {
     for (const [br, bData] of Object.entries(detailsMap)) {
       if (!matchesBranch(br)) continue;
@@ -2078,21 +2082,32 @@ export async function getShsAnalyticsDataAction(
             });
           }
           const st = skuStats.get(a.sku)!;
-          if (c.role === 'SCR') st.scrHeld += a.quantity;
-          else st.fieldHeld += a.quantity;
+          if (c.role === 'SCR') {
+            st.scrHeld += a.quantity;
+            scrAccessories += a.quantity;
+          } else if (c.role === 'TSE') {
+            st.fieldHeld += a.quantity;
+            tseAccessories += a.quantity;
+          } else {
+            st.fieldHeld += a.quantity;
+            dsaAccessories += a.quantity;
+          }
         }
       }
     }
   }
 
+  let soldAccessoriesTotal = 0;
   for (const s of idx.paidSales) {
     if (!matchesBranch(s.branch)) continue;
+    let countedMainUnit = false;
     if (s.sn && idx.snToSkuMap.has(s.sn)) {
       const mSku = idx.snToSkuMap.get(s.sn)!;
       if (!skuStats.has(mSku)) {
         skuStats.set(mSku, { scrHeld: 0, fieldHeld: 0, soldCount: 0, category: 'SHS' });
       }
       skuStats.get(mSku)!.soldCount += 1;
+      countedMainUnit = true;
     }
     if (s.product_detail) {
       for (const itemStr of s.product_detail.split(',')) {
@@ -2106,14 +2121,16 @@ export async function getShsAnalyticsDataAction(
         }
         if (cat === 'ACCESSORY') {
           skuStats.get(sku)!.soldCount += qty;
+          soldAccessoriesTotal += qty;
+        } else if (!countedMainUnit) {
+          skuStats.get(sku)!.soldCount += qty;
+          countedMainUnit = true;
         }
       }
     }
   }
 
-  const skuDistributionChart: ShsAnalyticsData['skuDistributionChart'] = Array.from(
-    skuStats.entries()
-  )
+  const allSkuRows = Array.from(skuStats.entries())
     .map(([sku, st]) => ({
       sku,
       label: getSkuLabel(sku),
@@ -2123,8 +2140,12 @@ export async function getShsAnalyticsDataAction(
       soldCount: st.soldCount,
       totalVolume: st.scrHeld + st.fieldHeld + st.soldCount,
     }))
-    .sort((a, b) => b.totalVolume - a.totalVolume)
-    .slice(0, 12);
+    .sort((a, b) => b.totalVolume - a.totalVolume);
+
+  const topShs = allSkuRows.filter((r) => r.category === 'SHS').slice(0, 12);
+  const topAcc = allSkuRows.filter((r) => r.category === 'ACCESSORY').slice(0, 12);
+  const skuDistributionChart: ShsAnalyticsData['skuDistributionChart'] = [...topShs, ...topAcc]
+    .sort((a, b) => b.totalVolume - a.totalVolume);
 
   // Chart 4: DSA Field Conversion & Stock-to-Sales Ratio
   let dsaConversionChart: ShsAnalyticsData['dsaConversionChart'] = [];
@@ -2175,38 +2196,40 @@ export async function getShsAnalyticsDataAction(
     }
   }
 
-  // Chart 5: Custody Flow Pipeline Funnel
+  // Chart 5: Custody Flow Pipeline Funnel (real live role custody + real sold accessories)
   const totalHqDispatchedUnits = totalBranchStock + totalVerifiedSales;
+  const totalRealAccessories = scrAccessories + tseAccessories + dsaAccessories;
+  const effectiveAccessoriesHeld = totalRealAccessories > 0 ? totalRealAccessories : accessoriesStock;
   const custodyFunnel: ShsAnalyticsData['custodyFunnel'] = [
     {
-      stage: '1. Total Dispatched to Branch',
+      stage: 'Dispatched to Branch',
       units: totalHqDispatchedUnits,
-      accessories: accessoriesStock + totalVerifiedSales,
-      description: 'Cumulative SHS units & accessories received from Lagos HQ',
+      accessories: effectiveAccessoriesHeld + soldAccessoriesTotal,
+      description: 'Active branch stock plus verified paid sales',
     },
     {
-      stage: '2. SCR Warehouse Custody',
+      stage: 'SCR Store Custody',
       units: scrStock,
-      accessories: Math.round(accessoriesStock * 0.45),
-      description: 'Currently sitting in branch SCR storekeeper custody',
+      accessories: scrAccessories,
+      description: 'Held in branch store & SCR custody',
     },
     {
-      stage: '3. TSE Supervisor Custody',
+      stage: 'TSE Supervisors',
       units: tseStock,
-      accessories: Math.round(accessoriesStock * 0.15),
-      description: 'Held by TSE team leads awaiting DSA distribution',
+      accessories: tseAccessories,
+      description: 'Assigned to TSE team leads for distribution',
     },
     {
-      stage: '4. DSA Field Custody (Unsold)',
+      stage: 'DSA Field Custody',
       units: dsaStock,
-      accessories: Math.round(accessoriesStock * 0.4),
-      description: 'Checked out to DSA sales agents in the field, unsold',
+      accessories: dsaAccessories,
+      description: 'Checked out to DSA field agents, unsold',
     },
     {
-      stage: '5. Verified Customer Sales',
+      stage: 'Customer Sales',
       units: totalVerifiedSales,
-      accessories: totalVerifiedSales,
-      description: 'Paid customer orders deducted from branch custody',
+      accessories: soldAccessoriesTotal,
+      description: 'Verified paid orders deducted from stock',
     },
   ];
 
