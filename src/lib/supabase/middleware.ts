@@ -86,42 +86,46 @@ export async function updateSession(request: NextRequest) {
   }
 
   // Enforce strict route allow-list for SCR users (SHS own branch stock, Verify Mode, and /scan only)
-  if (isAuthenticated && !isAuthPage) {
+  // Optimization: Skip redundant `profiles` DB query on:
+  //   1. Non-GET requests (Server Action POSTs enforce requireAccess() / getScrAssignedBranch() themselves)
+  //   2. Routes universally allowed for SCR and non-SCR users alike
+  if (isAuthenticated && !isAuthPage && request.method === 'GET') {
     const pathname = request.nextUrl.pathname;
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, location_id, locations(name)')
-      .eq('id', user.id)
-      .maybeSingle();
+    const isUniversallyAllowedRoute =
+      pathname === '/shs/records' ||
+      pathname.startsWith('/shs/ground-zero') ||
+      pathname.startsWith('/shs/wallets') ||
+      pathname.startsWith('/scan');
 
-    if (profile?.role === 'SCR') {
-      const assignedLocName = String(
-        (profile.locations as unknown as { name?: string } | null)?.name || ''
-      )
-        .trim()
-        .toLowerCase();
+    if (!isUniversallyAllowedRoute) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role, location_id, locations(name)')
+        .eq('id', user.id)
+        .maybeSingle();
 
-      let isOwnBranchRoute = false;
-      if (pathname.startsWith('/shs/') && assignedLocName) {
-        const seg = decodeURIComponent(pathname.slice('/shs/'.length).split('/')[0] || '')
+      if (profile?.role === 'SCR') {
+        const assignedLocName = String(
+          (profile.locations as unknown as { name?: string } | null)?.name || ''
+        )
           .trim()
           .toLowerCase();
-        if (seg && seg === assignedLocName) {
-          isOwnBranchRoute = true;
+
+        let isOwnBranchRoute = false;
+        if (pathname.startsWith('/shs/') && assignedLocName) {
+          const seg = decodeURIComponent(pathname.slice('/shs/'.length).split('/')[0] || '')
+            .trim()
+            .toLowerCase();
+          if (seg && seg === assignedLocName) {
+            isOwnBranchRoute = true;
+          }
         }
-      }
 
-      const isAllowedForScr =
-        pathname === '/shs/records' ||
-        pathname.startsWith('/shs/ground-zero') ||
-        pathname.startsWith('/shs/wallets') ||
-        pathname.startsWith('/scan') ||
-        isOwnBranchRoute;
-
-      if (!isAllowedForScr) {
-        const url = request.nextUrl.clone();
-        url.pathname = '/shs/records';
-        return NextResponse.redirect(url);
+        if (!isOwnBranchRoute) {
+          const url = request.nextUrl.clone();
+          url.pathname = '/shs/records';
+          return NextResponse.redirect(url);
+        }
       }
     }
   }

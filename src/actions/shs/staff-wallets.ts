@@ -16,6 +16,9 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
 import { canonicalizeGroundZeroBranch, canonicalizeSku } from '@/lib/shs/ground-zero-engine';
 import {
+  clearLiveLedgerSnapshotCache,
+  fetchAllParallel,
+  invalidateShsCloudSnapshots,
   makeBranchStoreWallet,
   replayLiveShsLedger,
   resolveGroundZeroCutoffIso,
@@ -81,64 +84,67 @@ export interface StaffWalletsOverviewResult {
 }
 
 async function fetchAllRoster(admin: ReturnType<typeof createAdminClient>) {
-  const all: Array<{
+  return fetchAllParallel<{
     id: string;
     crm_code: string | null;
     staff_name: string;
     branch: string;
     role: string;
     is_active: boolean;
-  }> = [];
-
-  const pageSize = 1000;
-  let from = 0;
-  while (true) {
-    const { data, error } = await admin
-      .from('shs_staff_roster')
-      .select('id, crm_code, staff_name, branch, role, is_active')
-      .range(from, from + pageSize - 1);
-    if (error || !data || data.length === 0) break;
-    all.push(...(data as any));
-    if (data.length < pageSize) break;
-    from += pageSize;
-  }
-  return all;
+  }>(
+    (from, to) =>
+      admin
+        .from('shs_staff_roster')
+        .select('id, crm_code, staff_name, branch, role, is_active')
+        .order('id', { ascending: true })
+        .range(from, to),
+    3,
+    1000
+  );
 }
 
 async function fetchAllWalletMovements(
   admin: ReturnType<typeof createAdminClient>,
   branchFilter?: string | null
 ): Promise<{ rows: StaffWalletMovementRow[]; migrationNeeded: boolean }> {
-  const all: StaffWalletMovementRow[] = [];
   const pageSize = 1000;
-  let from = 0;
-
-  while (true) {
+  const buildPage = (from: number, to: number) => {
     let q = admin
       .from('staff_wallet_movements')
       .select('*')
       .order('event_at', { ascending: false })
-      .range(from, from + pageSize - 1);
-
+      .order('id', { ascending: true })
+      .range(from, to);
     if (branchFilter) {
       q = q.ilike('branch', branchFilter);
     }
+    return q;
+  };
 
-    const { data, error } = await q;
-    if (error) {
-      const msg = error.message || '';
-      if (msg.includes('does not exist') || msg.includes('schema cache')) {
-        return { rows: [], migrationNeeded: true };
-      }
-      break;
+  // Fetch page 0 first: handles migration probe + 1-query fast path for single-branch SCR views
+  const first = await buildPage(0, pageSize - 1);
+  if (first.error) {
+    const msg = first.error.message || '';
+    if (msg.includes('does not exist') || msg.includes('schema cache')) {
+      return { rows: [], migrationNeeded: true };
     }
-    if (!data || data.length === 0) break;
-    all.push(...(data as StaffWalletMovementRow[]));
-    if (data.length < pageSize) break;
-    from += pageSize;
+    console.error('[fetchAllWalletMovements] Supabase error:', first.error);
+    return { rows: [], migrationNeeded: false };
   }
 
-  return { rows: all, migrationNeeded: false };
+  const firstRows = (first.data || []) as StaffWalletMovementRow[];
+  if (firstRows.length < pageSize) {
+    return { rows: firstRows, migrationNeeded: false };
+  }
+
+  // Remaining pages in parallel waves of 6
+  const rest = await fetchAllParallel<StaffWalletMovementRow>(
+    (from, to) => buildPage(from + pageSize, to + pageSize),
+    6,
+    pageSize
+  );
+
+  return { rows: [...firstRows, ...rest], migrationNeeded: false };
 }
 
 // ── 1. SYNC / REPLAY STAFF WALLETS (IDEMPOTENT, POST-CUTOFF) ───
@@ -310,6 +316,8 @@ export async function recordBranchScanWalletEvent(input: {
       await admin
         .from('staff_wallet_movements')
         .upsert(rows, { onConflict: 'staff_id,source_ref', ignoreDuplicates: true });
+      await invalidateShsCloudSnapshots(['live_branch_snapshot_v1']);
+      clearLiveLedgerSnapshotCache();
     }
   } catch {
     // Non-blocking: never fail /scan if Phase 5 SQL migration hasn't been run yet

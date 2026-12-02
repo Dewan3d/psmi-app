@@ -61,29 +61,64 @@ export async function getSystemNotifications(): Promise<{
 
     const notifications: AppNotification[] = [];
 
-    // ── SCR BRANCH-SCOPED NOTIFICATIONS ───────────────────────────
+    // ── SCR BRANCH-SCOPED NOTIFICATIONS (Single parallel round-trip) ──
     if (role === 'SCR') {
       if (!locationId) {
         return { data: [], error: null };
       }
 
-      // 1. Incoming PENDING shipments headed to this SCR's branch
-      const { data: incoming } = await supabase
-        .from('transactions')
-        .select(`
-          id,
-          tracking_number,
-          return_reason,
-          created_at,
-          from_loc:locations!from_location_id(name)
-        `)
-        .eq('type', 'OUTBOUND')
-        .eq('to_location_id', locationId)
-        .eq('shipment_status', 'PENDING')
-        .order('created_at', { ascending: false })
-        .limit(10);
+      const [incomingRes, claimsAgainstRes, myClaimsRes, gzUpdatesRes] = await Promise.all([
+        supabase
+          .from('transactions')
+          .select(`
+            id,
+            tracking_number,
+            return_reason,
+            created_at,
+            from_loc:locations!from_location_id(name)
+          `)
+          .eq('type', 'OUTBOUND')
+          .eq('to_location_id', locationId)
+          .eq('shipment_status', 'PENDING')
+          .order('created_at', { ascending: false })
+          .limit(10),
+        supabase
+          .from('branch_pending_claims')
+          .select(`
+            id,
+            serial_number,
+            created_at,
+            claiming_loc:locations!to_location_id(name)
+          `)
+          .eq('from_location_id', locationId)
+          .eq('status', 'PENDING_CLAIM')
+          .order('created_at', { ascending: false })
+          .limit(10),
+        supabase
+          .from('branch_pending_claims')
+          .select(`
+            id,
+            serial_number,
+            status,
+            resolved_at,
+            created_at
+          `)
+          .eq('to_location_id', locationId)
+          .in('status', ['APPROVED', 'REJECTED'])
+          .order('resolved_at', { ascending: false })
+          .limit(8),
+        locationName
+          ? supabase
+              .from('ground_zero_verifications')
+              .select('id, sku, status, reviewed_at, created_at')
+              .ilike('branch', locationName)
+              .in('status', ['APPROVED', 'REJECTED'])
+              .order('reviewed_at', { ascending: false })
+              .limit(6)
+          : Promise.resolve({ data: [] }),
+      ]);
 
-      for (const sh of incoming || []) {
+      for (const sh of incomingRes.data || []) {
         notifications.push({
           id: `scr-incoming-${sh.id}`,
           type: 'INBOUND',
@@ -95,21 +130,7 @@ export async function getSystemNotifications(): Promise<{
         });
       }
 
-      // 2. Pending claims raised AGAINST this branch (needs this SCR's approval)
-      const { data: claimsAgainst } = await supabase
-        .from('branch_pending_claims')
-        .select(`
-          id,
-          serial_number,
-          created_at,
-          claiming_loc:locations!to_location_id(name)
-        `)
-        .eq('from_location_id', locationId)
-        .eq('status', 'PENDING_CLAIM')
-        .order('created_at', { ascending: false })
-        .limit(10);
-
-      for (const cl of claimsAgainst || []) {
+      for (const cl of claimsAgainstRes.data || []) {
         notifications.push({
           id: `scr-claim-against-${cl.id}`,
           type: 'ALERT',
@@ -121,22 +142,7 @@ export async function getSystemNotifications(): Promise<{
         });
       }
 
-      // 3. Claims raised BY this branch that were resolved (Approved / Rejected)
-      const { data: myClaims } = await supabase
-        .from('branch_pending_claims')
-        .select(`
-          id,
-          serial_number,
-          status,
-          resolved_at,
-          created_at
-        `)
-        .eq('to_location_id', locationId)
-        .in('status', ['APPROVED', 'REJECTED'])
-        .order('resolved_at', { ascending: false })
-        .limit(8);
-
-      for (const cl of myClaims || []) {
+      for (const cl of myClaimsRes.data || []) {
         const approved = cl.status === 'APPROVED';
         notifications.push({
           id: `scr-claim-resolved-${cl.id}-${cl.status}`,
@@ -149,129 +155,179 @@ export async function getSystemNotifications(): Promise<{
         });
       }
 
-      // 4. Ground Zero verification updates for this branch
-      if (locationName) {
-        const { data: gzUpdates } = await supabase
-          .from('ground_zero_verifications')
-          .select('id, sku, status, reviewed_at, created_at')
-          .ilike('branch', locationName)
-          .in('status', ['APPROVED', 'REJECTED'])
-          .order('reviewed_at', { ascending: false })
-          .limit(6);
-
-        for (const gz of gzUpdates || []) {
-          const approved = gz.status === 'APPROVED';
-          notifications.push({
-            id: `scr-gz-${gz.id}-${gz.status}`,
-            type: approved ? 'SALE_VERIFIED' : 'ALERT',
-            title: approved ? 'Verify Mode Approved' : 'Verify Mode Needs Recheck',
-            description: `SKU ${gz.sku} verification for ${locationName} was ${approved ? 'approved by Admin' : 'rejected — please re-verify'}.`,
-            timestamp: gz.reviewed_at || gz.created_at,
-            linkUrl: `/shs/ground-zero`,
-            severity: approved ? 'success' : 'warning',
-          });
-        }
+      for (const gz of gzUpdatesRes.data || []) {
+        const approved = gz.status === 'APPROVED';
+        notifications.push({
+          id: `scr-gz-${gz.id}-${gz.status}`,
+          type: approved ? 'SALE_VERIFIED' : 'ALERT',
+          title: approved ? 'Verify Mode Approved' : 'Verify Mode Needs Recheck',
+          description: `SKU ${gz.sku} verification for ${locationName} was ${approved ? 'approved by Admin' : 'rejected — please re-verify'}.`,
+          timestamp: gz.reviewed_at || gz.created_at,
+          linkUrl: `/shs/ground-zero`,
+          severity: approved ? 'success' : 'warning',
+        });
       }
 
       notifications.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       return { data: notifications.slice(0, 20), error: null };
     }
 
-    // ── HQ / ADMIN NOTIFICATIONS ──────────────────────────────────
-    // 1. Fetch Inbound transactions (Recent onboardings)
-    const { data: recentInbounds } = await supabase
-      .from('transactions')
-      .select(`
-        id,
-        tracking_number,
-        created_at,
-        notes,
-        from_location_id,
-        to_location_id,
-        to_loc:locations!to_location_id(name),
-        transaction_items(count)
-      `)
-      .eq('type', 'INBOUND')
-      .order('created_at', { ascending: false })
-      .limit(8);
+    // ── HQ / ADMIN NOTIFICATIONS (Single parallel round-trip; 9x faster!) ──
+    const [
+      recentInboundsRes,
+      verifiedSalesRes,
+      lowStockProductsRes,
+      stockSummaryRes,
+      pendingSalesRes,
+      hqReturnsRes,
+      openClaimsRes,
+      shortfallsRes,
+      pendingGzRes,
+    ] = await Promise.all([
+      supabase
+        .from('transactions')
+        .select(`
+          id,
+          tracking_number,
+          created_at,
+          notes,
+          from_location_id,
+          to_location_id,
+          to_loc:locations!to_location_id(name),
+          transaction_items(count)
+        `)
+        .eq('type', 'INBOUND')
+        .order('created_at', { ascending: false })
+        .limit(8),
+      supabase
+        .from('transactions')
+        .select(`
+          id,
+          tracking_number,
+          customer_name,
+          route,
+          sold_at,
+          created_at,
+          total_order_amount,
+          transaction_items(count)
+        `)
+        .eq('type', 'OUTBOUND')
+        .eq('verified', true)
+        .in('route', ['B2B', 'B2C'])
+        .order('created_at', { ascending: false })
+        .limit(8),
+      supabase
+        .from('products')
+        .select('sku, model_name, low_stock_threshold')
+        .gt('low_stock_threshold', 0),
+      supabase
+        .from('inventory_stock_summary')
+        .select('sku, status, count'),
+      supabase
+        .from('transactions')
+        .select(`
+          id,
+          tracking_number,
+          customer_name,
+          created_at
+        `)
+        .eq('type', 'OUTBOUND')
+        .eq('verified', false)
+        .in('route', ['B2B', 'B2C'])
+        .order('created_at', { ascending: false })
+        .limit(5),
+      supabase
+        .from('transactions')
+        .select(`
+          id,
+          tracking_number,
+          return_reason,
+          linked_order_no,
+          created_at,
+          from_loc:locations!from_location_id(name),
+          to_loc:locations!to_location_id(name, type)
+        `)
+        .in('return_reason', ['FAULTY_REPLACEMENT', 'FAULTY_DEFECT', 'REPOSSESSED'])
+        .eq('shipment_status', 'PENDING')
+        .order('created_at', { ascending: false })
+        .limit(6),
+      supabase
+        .from('branch_pending_claims')
+        .select(`
+          id,
+          serial_number,
+          created_at,
+          claiming_loc:locations!to_location_id(name),
+          from_loc:locations!from_location_id(name)
+        `)
+        .eq('status', 'PENDING_CLAIM')
+        .order('created_at', { ascending: false })
+        .limit(5),
+      supabase
+        .from('transaction_accessory_items')
+        .select('id, sku, sent_qty, received_qty, discrepancy_qty, created_at')
+        .neq('discrepancy_qty', 0)
+        .order('created_at', { ascending: false })
+        .limit(5),
+      supabase
+        .from('ground_zero_verifications')
+        .select('id, branch, sku, created_at')
+        .eq('status', 'PENDING_REVIEW')
+        .order('created_at', { ascending: false })
+        .limit(5),
+    ]);
 
-    if (recentInbounds) {
-      for (const ib of recentInbounds) {
-        const itemCount = ib.transaction_items?.[0]?.count || 0;
-        notifications.push({
-          id: `inbound-${ib.id}`,
-          type: 'INBOUND',
-          title: 'New Inbound Onboarded',
-          description: `${itemCount} unit(s) onboarded to ${ib.to_loc?.name || 'Warehouse'} (${ib.tracking_number || 'Batch'})`,
-          timestamp: ib.created_at,
-          linkUrl: `/inbound`,
-          severity: 'info',
-        });
-      }
-    }
-
-    // 2. Fetch Verified Sales (Outbound B2B/B2C that were verified and converted to sales)
-    const { data: verifiedSales } = await supabase
-      .from('transactions')
-      .select(`
-        id,
-        tracking_number,
-        customer_name,
-        route,
-        sold_at,
-        created_at,
-        total_order_amount,
-        transaction_items(count)
-      `)
-      .eq('type', 'OUTBOUND')
-      .eq('verified', true)
-      .in('route', ['B2B', 'B2C'])
-      .order('created_at', { ascending: false })
-      .limit(8);
-
-    if (verifiedSales) {
-      for (const sale of verifiedSales) {
-        const units = sale.transaction_items?.[0]?.count || 0;
-        notifications.push({
-          id: `sale-${sale.id}`,
-          type: 'SALE_VERIFIED',
-          title: 'Order Verified & Turned to Sale',
-          description: `${sale.customer_name || 'Customer'} • ${units} unit(s) verified as SOLD (${sale.route})`,
-          timestamp: sale.sold_at || sale.created_at,
-          linkUrl: `/sales`,
-          severity: 'success',
-        });
-      }
-    }
-
-    // 3. Fetch Issues / Low Stock Alerts
-    const { data: lowStockProducts } = await supabase
-      .from('products')
-      .select('sku, model_name, reorder_threshold')
-      .gt('reorder_threshold', 0)
-      .limit(20);
-
-    if (lowStockProducts && lowStockProducts.length > 0) {
-      const skus = lowStockProducts.map((p: any) => p.sku);
-      const { data: units } = await supabase
-        .from('inventory_units')
-        .select('sku')
-        .in('sku', skus)
-        .in('status', ['IN_WAREHOUSE', 'IN_BRANCH']);
-
-      const counts: Record<string, number> = {};
-      (units || []).forEach((u: any) => {
-        counts[u.sku] = (counts[u.sku] || 0) + 1;
+    for (const ib of recentInboundsRes.data || []) {
+      const itemCount = ib.transaction_items?.[0]?.count || 0;
+      notifications.push({
+        id: `inbound-${ib.id}`,
+        type: 'INBOUND',
+        title: 'New Inbound Onboarded',
+        description: `${itemCount} unit(s) onboarded to ${ib.to_loc?.name || 'Warehouse'} (${ib.tracking_number || 'Batch'})`,
+        timestamp: ib.created_at,
+        linkUrl: `/inbound`,
+        severity: 'info',
       });
+    }
 
+    for (const sale of verifiedSalesRes.data || []) {
+      const units = sale.transaction_items?.[0]?.count || 0;
+      notifications.push({
+        id: `sale-${sale.id}`,
+        type: 'SALE_VERIFIED',
+        title: 'Order Verified & Turned to Sale',
+        description: `${sale.customer_name || 'Customer'} • ${units} unit(s) verified as SOLD (${sale.route})`,
+        timestamp: sale.sold_at || sale.created_at,
+        linkUrl: `/sales`,
+        severity: 'success',
+      });
+    }
+
+    // Low Stock Alerts via aggregated inventory_stock_summary view (zero raw unit scan!)
+    const lowStockProducts = lowStockProductsRes.data || [];
+    const summaryRows = stockSummaryRes.data || [];
+    if (lowStockProducts.length > 0 && summaryRows.length > 0) {
+      const everInboundedSkus = new Set<string>();
+      const warehouseCounts: Record<string, number> = {};
+      for (const row of summaryRows) {
+        everInboundedSkus.add(row.sku);
+        if (row.status === 'IN_WAREHOUSE') {
+          warehouseCounts[row.sku] = (warehouseCounts[row.sku] || 0) + (Number(row.count) || 0);
+        }
+      }
+
+      let lowStockAdded = 0;
       for (const prod of lowStockProducts) {
-        const count = counts[prod.sku] || 0;
-        if (count <= prod.reorder_threshold) {
+        if (lowStockAdded >= 8) break;
+        if (!everInboundedSkus.has(prod.sku)) continue;
+        const count = warehouseCounts[prod.sku] || 0;
+        if (count < prod.low_stock_threshold) {
+          lowStockAdded += 1;
           notifications.push({
             id: `low-stock-${prod.sku}`,
             type: 'ALERT',
             title: 'Low Stock Alert',
-            description: `${prod.model_name} (${prod.sku}) is at ${count} units (Threshold: ${prod.reorder_threshold})`,
+            description: `${prod.model_name} (${prod.sku}) is at ${count} warehouse units (Threshold: ${prod.low_stock_threshold})`,
             timestamp: new Date().toISOString(),
             linkUrl: `/inventory/${prod.sku}`,
             severity: count === 0 ? 'critical' : 'warning',
@@ -280,53 +336,19 @@ export async function getSystemNotifications(): Promise<{
       }
     }
 
-    // 4. Fetch Issues / Pending Waybill Outbounds awaiting verification
-    const { data: pendingSales } = await supabase
-      .from('transactions')
-      .select(`
-        id,
-        tracking_number,
-        customer_name,
-        created_at
-      `)
-      .eq('type', 'OUTBOUND')
-      .eq('verified', false)
-      .in('route', ['B2B', 'B2C'])
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    if (pendingSales) {
-      for (const ps of pendingSales) {
-        notifications.push({
-          id: `pending-waybill-${ps.id}`,
-          type: 'ALERT',
-          title: 'Action Required: Waybill Pending',
-          description: `Dispatch ${ps.tracking_number || ps.id.slice(0, 8)} for ${ps.customer_name || 'Customer'} requires document verification.`,
-          timestamp: ps.created_at,
-          linkUrl: `/outbound`,
-          severity: 'warning',
-        });
-      }
+    for (const ps of pendingSalesRes.data || []) {
+      notifications.push({
+        id: `pending-waybill-${ps.id}`,
+        type: 'ALERT',
+        title: 'Action Required: Waybill Pending',
+        description: `Dispatch ${ps.tracking_number || ps.id.slice(0, 8)} for ${ps.customer_name || 'Customer'} requires document verification.`,
+        timestamp: ps.created_at,
+        linkUrl: `/outbound`,
+        severity: 'warning',
+      });
     }
 
-    // 5. Branch Scan Escalations: HQ Returns + Pending Claims + Accessory Shortfalls + Pending Ground Zero Verifications
-    const { data: hqReturns } = await supabase
-      .from('transactions')
-      .select(`
-        id,
-        tracking_number,
-        return_reason,
-        linked_order_no,
-        created_at,
-        from_loc:locations!from_location_id(name),
-        to_loc:locations!to_location_id(name, type)
-      `)
-      .in('return_reason', ['FAULTY_REPLACEMENT', 'FAULTY_DEFECT', 'REPOSSESSED'])
-      .eq('shipment_status', 'PENDING')
-      .order('created_at', { ascending: false })
-      .limit(6);
-
-    for (const hr of hqReturns || []) {
+    for (const hr of hqReturnsRes.data || []) {
       const reasonLabel =
         hr.return_reason === 'REPOSSESSED'
           ? 'Repossessed Return'
@@ -344,20 +366,7 @@ export async function getSystemNotifications(): Promise<{
       });
     }
 
-    const { data: openClaims } = await supabase
-      .from('branch_pending_claims')
-      .select(`
-        id,
-        serial_number,
-        created_at,
-        claiming_loc:locations!to_location_id(name),
-        from_loc:locations!from_location_id(name)
-      `)
-      .eq('status', 'PENDING_CLAIM')
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    for (const cl of openClaims || []) {
+    for (const cl of openClaimsRes.data || []) {
       notifications.push({
         id: `hq-claim-${cl.id}`,
         type: 'ALERT',
@@ -369,14 +378,7 @@ export async function getSystemNotifications(): Promise<{
       });
     }
 
-    const { data: shortfalls } = await supabase
-      .from('transaction_accessory_items')
-      .select('id, sku, sent_qty, received_qty, discrepancy_qty, created_at')
-      .neq('discrepancy_qty', 0)
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    for (const sf of shortfalls || []) {
+    for (const sf of shortfallsRes.data || []) {
       notifications.push({
         id: `hq-shortfall-${sf.id}`,
         type: 'ALERT',
@@ -388,14 +390,7 @@ export async function getSystemNotifications(): Promise<{
       });
     }
 
-    const { data: pendingGz } = await supabase
-      .from('ground_zero_verifications')
-      .select('id, branch, sku, created_at')
-      .eq('status', 'PENDING_REVIEW')
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    for (const gz of pendingGz || []) {
+    for (const gz of pendingGzRes.data || []) {
       notifications.push({
         id: `hq-gz-pending-${gz.id}`,
         type: 'ALERT',

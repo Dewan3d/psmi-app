@@ -21,7 +21,10 @@ import {
   loginToBluettiCrm,
 } from '@/lib/shs/crm-client';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
-import { replayLiveShsLedger } from '@/lib/shs/live-ledger-engine';
+import {
+  buildLiveBranchLedgerSnapshot,
+  replayLiveShsLedger,
+} from '@/lib/shs/live-ledger-engine';
 
 const CUTOFF_DATE = '2026-09-29';
 
@@ -853,6 +856,10 @@ async function runShsAutoSyncWithToken(
     // ── 6. Replay Live SHS Ledger (Ground Zero + Post-Cutoff CRM -> Wallets + inventory_units) ──
     try {
       const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: true });
+      // Pre-warm live branch snapshot in background cron when ledger changed so users never hit cold recompute
+      if (ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0) {
+        await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => {});
+      }
       summary.ledger = {
         asOfIso: ledgerRes.asOfIso,
         postCutoffTransfers: ledgerRes.postCutoffTransfers,

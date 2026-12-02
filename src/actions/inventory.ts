@@ -205,24 +205,25 @@ export async function getStockSummary(): Promise<{
 }> {
   const supabase = await createClient();
 
-  // Get all products
-  const { data: products, error: productsError } = await supabase
-    .from('products')
-    .select('sku, model_name, category_badge, image_url');
+  const [productsRes, summaryRes] = await Promise.all([
+    supabase
+      .from('products')
+      .select('sku, model_name, category_badge, image_url'),
+    supabase
+      .from('inventory_stock_summary')
+      .select('sku, status, count')
+      .neq('status', 'SOLD'),
+  ]);
 
-  if (productsError) {
-    return { data: [], error: productsError.message };
+  if (productsRes.error) {
+    return { data: [], error: productsRes.error.message };
+  }
+  if (summaryRes.error) {
+    return { data: [], error: summaryRes.error.message };
   }
 
-  // Get aggregated inventory counts grouped by SKU and status (excluding SOLD)
-  const { data: summaryRows, error: summaryError } = await supabase
-    .from('inventory_stock_summary')
-    .select('sku, status, count')
-    .neq('status', 'SOLD');
-
-  if (summaryError) {
-    return { data: [], error: summaryError.message };
-  }
+  const products = productsRes.data;
+  const summaryRows = summaryRes.data;
 
   // Aggregate counts
   const summaryMap = new Map<string, StockSummary>();

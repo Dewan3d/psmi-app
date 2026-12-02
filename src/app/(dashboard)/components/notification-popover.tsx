@@ -33,6 +33,7 @@ export function NotificationBellPopover() {
   const [activeTab, setActiveTab] = useState<'ALL' | 'ALERT' | 'INBOUND' | 'SALE_VERIFIED'>('ALL');
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const popoverRef = useRef<HTMLDivElement>(null);
+  const lastFetchedAtRef = useRef<number>(0);
 
   // Load read notifications from localStorage
   useEffect(() => {
@@ -50,15 +51,29 @@ export function NotificationBellPopover() {
     if (res.data) {
       setNotifications(res.data);
     }
+    lastFetchedAtRef.current = Date.now();
     setLoading(false);
   };
 
   useEffect(() => {
     fetchNotifs();
-    // Poll every 60 seconds
-    const interval = setInterval(fetchNotifs, 60000);
+    // Poll every 3 minutes when tab is active (avoids background server noise)
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchNotifs();
+    }, 180_000);
     return () => clearInterval(interval);
   }, []);
+
+  const handleToggleOpen = () => {
+    setIsOpen((prev) => {
+      const next = !prev;
+      if (next && Date.now() - lastFetchedAtRef.current > 45_000) {
+        fetchNotifs();
+      }
+      return next;
+    });
+  };
 
   // Close on outside click & escape
   useEffect(() => {
@@ -110,7 +125,7 @@ export function NotificationBellPopover() {
   return (
     <div className="relative" ref={popoverRef}>
       <button
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={handleToggleOpen}
         className="relative p-2 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
         aria-label="Notifications"
         title="Notifications"

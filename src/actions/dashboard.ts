@@ -7,8 +7,27 @@
 // sales summaries, low-stock alerts, and recent activity.
 // ============================================================
 
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { LocationStock, LowStockAlert, ProductCategory, StockSummary, UnitStatus } from '@/lib/types/database';
+
+// Request-scoped deduplication so the 6 parallel Home Dashboard actions share
+// a single fetch of `products` and `inventory_stock_summary` per render!
+const getRequestProducts = cache(async () => {
+  const supabase = (await createClient()) as any;
+  const { data, error } = await supabase
+    .from('products')
+    .select('sku, model_name, category_badge, low_stock_threshold');
+  return { data: (data || []) as any[], error: error?.message || null };
+});
+
+const getRequestStockSummary = cache(async () => {
+  const supabase = (await createClient()) as any;
+  const { data, error } = await supabase
+    .from('inventory_stock_summary')
+    .select('sku, status, count');
+  return { data: (data || []) as any[], error: error?.message || null };
+});
 
 export async function getInventoryByLocation(): Promise<{
   data: LocationStock[];
@@ -16,24 +35,23 @@ export async function getInventoryByLocation(): Promise<{
 }> {
   const supabase = (await createClient()) as any;
 
-  // Get all locations
-  const { data: locations, error: locError } = await supabase
-    .from('locations')
-    .select('*');
+  const [locRes, summaryRes] = await Promise.all([
+    supabase.from('locations').select('*'),
+    supabase
+      .from('location_stock_summary')
+      .select('location_id, status, count')
+      .neq('status', 'SOLD'),
+  ]);
 
-  if (locError) {
-    return { data: [], error: locError.message };
+  if (locRes.error) {
+    return { data: [], error: locRes.error.message };
+  }
+  if (summaryRes.error) {
+    return { data: [], error: summaryRes.error.message };
   }
 
-  // Get aggregated stock by location and status (excluding SOLD)
-  const { data: summaryRows, error: summaryError } = await supabase
-    .from('location_stock_summary')
-    .select('location_id, status, count')
-    .neq('status', 'SOLD');
-
-  if (summaryError) {
-    return { data: [], error: summaryError.message };
-  }
+  const locations = locRes.data;
+  const summaryRows = summaryRes.data;
 
   // Build location stock map
   const stockMap = new Map<string, LocationStock>();
@@ -85,7 +103,7 @@ export async function getSalesSummary(filters?: {
 
   let query = supabase
     .from('transactions')
-    .select('id, route, created_at, verified')
+    .select('id, route, created_at, verified, transaction_items(count)')
     .eq('type', 'OUTBOUND')
     .eq('verified', true);
 
@@ -108,28 +126,12 @@ export async function getSalesSummary(filters?: {
     };
   }
 
-  // Get item counts per transaction
-  const txnIds = (transactions || []).map((t: any) => t.id);
-  let itemCounts: Record<string, number> = {};
-
-  if (txnIds.length > 0) {
-    const { data: items } = await supabase
-      .from('transaction_items')
-      .select('transaction_id')
-      .in('transaction_id', txnIds);
-
-    for (const item of items || []) {
-      itemCounts[item.transaction_id] =
-        (itemCounts[item.transaction_id] || 0) + 1;
-    }
-  }
-
-  // Aggregate by route
+  // Aggregate by route using SQL count aggregate (avoids 2nd query & 1,000-row cap)
   const routeCounts: Record<string, number> = {};
   const monthCounts: Record<string, number> = {};
 
   for (const txn of transactions || []) {
-    const count = itemCounts[txn.id] || 0;
+    const count = Number(txn.transaction_items?.[0]?.count || 0);
     const route = txn.route || 'UNKNOWN';
     routeCounts[route] = (routeCounts[route] || 0) + count;
 
@@ -158,25 +160,20 @@ export async function getLowStockAlerts(): Promise<{
   data: LowStockAlert[];
   error: string | null;
 }> {
-  const supabase = (await createClient()) as any;
+  const [prodRes, summaryRes] = await Promise.all([
+    getRequestProducts(),
+    getRequestStockSummary(),
+  ]);
 
-  // Get products with their thresholds
-  const { data: products, error: prodError } = await supabase
-    .from('products')
-    .select('sku, model_name, low_stock_threshold');
-
-  if (prodError) {
-    return { data: [], error: prodError.message };
+  if (prodRes.error) {
+    return { data: [], error: prodRes.error };
+  }
+  if (summaryRes.error) {
+    return { data: [], error: summaryRes.error };
   }
 
-  // Get aggregated inventory counts grouped by SKU and status
-  const { data: summaryRows, error: summaryError } = await supabase
-    .from('inventory_stock_summary')
-    .select('sku, status, count');
-
-  if (summaryError) {
-    return { data: [], error: summaryError.message };
-  }
+  const products = prodRes.data;
+  const summaryRows = summaryRes.data;
 
   // Track SKUs that have ever been inbounded & current warehouse stock count
   const everInboundedSkus = new Set<string>();
@@ -237,7 +234,7 @@ export async function getRecentActivity(
       tracking_number,
       created_at,
       profiles(full_name),
-      transaction_items(serial_number)
+      transaction_items(count)
     `
     )
     .order('created_at', { ascending: false })
@@ -255,9 +252,7 @@ export async function getRecentActivity(
     user_name:
       (t.profiles as unknown as { full_name: string })?.full_name || 'Unknown',
     created_at: t.created_at,
-    item_count: Array.isArray(t.transaction_items)
-      ? t.transaction_items.length
-      : 0,
+    item_count: Number(t.transaction_items?.[0]?.count || 0),
   }));
 
   return { data: activities, error: null };
@@ -283,32 +278,26 @@ export async function getStockByCategory(): Promise<{
   };
   error: string | null;
 }> {
-  const supabase = (await createClient()) as any;
+  const [prodRes, summaryRes] = await Promise.all([
+    getRequestProducts(),
+    getRequestStockSummary(),
+  ]);
 
-  // Get all products with their category badge
-  const { data: products, error: prodError } = await supabase
-    .from('products')
-    .select('sku, model_name, category_badge, low_stock_threshold');
-
-  if (prodError) {
+  if (prodRes.error) {
     return {
       data: { totals: {} as any, by_category: [], by_model: [] },
-      error: prodError.message,
+      error: prodRes.error,
+    };
+  }
+  if (summaryRes.error) {
+    return {
+      data: { totals: {} as any, by_category: [], by_model: [] },
+      error: summaryRes.error,
     };
   }
 
-  // Get aggregated inventory counts grouped by SKU and status (excluding SOLD)
-  const { data: summaryRows, error: summaryError } = await supabase
-    .from('inventory_stock_summary')
-    .select('sku, status, count')
-    .neq('status', 'SOLD');
-
-  if (summaryError) {
-    return {
-      data: { totals: {} as any, by_category: [], by_model: [] },
-      error: summaryError.message,
-    };
-  }
+  const products = prodRes.data;
+  const summaryRows = summaryRes.data.filter((r: any) => r.status !== 'SOLD');
 
   // Build product lookup
   const productMap = new Map<string, {
@@ -421,26 +410,22 @@ export async function getMainWarehouseStockByModel(): Promise<{
   data: MainWarehouseModelStock[];
   error: string | null;
 }> {
-  const supabase = (await createClient()) as any;
+  const [prodRes, summaryRes] = await Promise.all([
+    getRequestProducts(),
+    getRequestStockSummary(),
+  ]);
 
-  // 1. Fetch products mapping
-  const { data: products, error: prodError } = await supabase
-    .from('products')
-    .select('sku, model_name, category_badge');
-
-  if (prodError) {
-    return { data: [], error: prodError.message };
+  if (prodRes.error) {
+    return { data: [], error: prodRes.error };
+  }
+  if (summaryRes.error) {
+    return { data: [], error: summaryRes.error };
   }
 
-  // 2. Fetch inventory units that are inbounded (IN_WAREHOUSE or PENDING_SERIAL)
-  const { data: summaryRows, error: summaryError } = await supabase
-    .from('inventory_stock_summary')
-    .select('sku, status, count')
-    .in('status', ['IN_WAREHOUSE', 'PENDING_SERIAL']);
-
-  if (summaryError) {
-    return { data: [], error: summaryError.message };
-  }
+  const products = prodRes.data;
+  const summaryRows = summaryRes.data.filter(
+    (r: any) => r.status === 'IN_WAREHOUSE' || r.status === 'PENDING_SERIAL'
+  );
 
   const productMap = new Map<string, { model_name: string; category_badge: ProductCategory }>();
   for (const p of products || []) {
