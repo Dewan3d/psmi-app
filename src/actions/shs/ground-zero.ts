@@ -14,6 +14,7 @@ import {
   isAccessorySku,
   parseBranchSummaryExcel,
 } from '@/lib/shs/ground-zero-engine';
+import { replayLiveShsLedger } from '@/lib/shs/live-ledger-engine';
 
 async function verifyAdminUser(actionName = 'groundZeroAdminAction'): Promise<{ ok: boolean; email?: string; error?: string }> {
   const res = await requireAccess({
@@ -968,7 +969,16 @@ export async function approveVerifyModeSessionAction(
     })
     .eq('id', sessionId);
 
+  try {
+    await replayLiveShsLedger({ syncInventoryUnits: true });
+  } catch {
+    // non-fatal
+  }
+
   revalidatePath('/shs/ground-zero');
+  revalidatePath('/shs/records');
+  revalidatePath('/shs/wallets');
+  revalidatePath('/scan');
   return {
     success: true,
     message: `Approved ${session.branch} (${session.sku}): ${finalSerials.length} verified serials locked, ${notFound.length} missing moved to Unclaimed.`,
@@ -1099,7 +1109,16 @@ export async function lockGroundZeroBaselineAction(input: {
     { onConflict: 'id' }
   );
 
+  try {
+    await replayLiveShsLedger({ syncInventoryUnits: true });
+  } catch {
+    // non-fatal
+  }
+
   revalidatePath('/shs/ground-zero');
+  revalidatePath('/shs/records');
+  revalidatePath('/shs/wallets');
+  revalidatePath('/scan');
   return {
     success: true,
     message: `Ground Zero Baseline LOCKED as of ${parsedDate.toLocaleString()}. Only movements after this timestamp will update balances.`,

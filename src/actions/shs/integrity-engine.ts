@@ -7,6 +7,8 @@
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getScrAssignedBranch, logAuditEvent } from '@/lib/auth/require-access';
 import { normalizeShsBranchName, resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
+import { canonicalizeGroundZeroBranch } from '@/lib/shs/ground-zero-engine';
+import { buildLiveBranchLedgerSnapshot } from '@/lib/shs/live-ledger-engine';
 import type {
   BranchStockSummary,
   BranchCustodyInspectorData,
@@ -85,6 +87,29 @@ function normStaffName(s?: string | null): string {
 
 export async function getBranchSummaries(): Promise<BranchStockSummary[]> {
   try {
+    // Primary source: LIVE unified Supabase ledger (Ground Zero + Post-Cutoff CRM + /scan)
+    try {
+      const live = await buildLiveBranchLedgerSnapshot();
+      if (live.hasLiveData && live.summaries.length > 0) {
+        const scrBranch = await getScrAssignedBranch();
+        if (scrBranch) {
+          if (!scrBranch.locationName) return [];
+          const targetCanon = (
+            resolvePsmiLocationName(scrBranch.locationName) || scrBranch.locationName
+          )
+            .trim()
+            .toLowerCase();
+          return live.summaries.filter((r) => {
+            const rowCanon = (resolvePsmiLocationName(r.branch) || r.branch).trim().toLowerCase();
+            return rowCanon === targetCanon;
+          });
+        }
+        return live.summaries;
+      }
+    } catch (liveErr) {
+      console.error('Live branch summaries fallback warning:', liveErr);
+    }
+
     const jsonPath = path.join(process.cwd(), 'src/lib/shs/reconciled_stock_data.json');
     const detailsPath = path.join(process.cwd(), 'src/lib/shs/branch_custody_details.json');
 
@@ -234,8 +259,8 @@ export async function getBranchSummaries(): Promise<BranchStockSummary[]> {
         replenishment_status === 'CRITICAL'
           ? Math.max(25, Math.round(dailyRate * 30) - netUnits)
           : replenishment_status === 'LOW_STOCK'
-          ? Math.max(10, Math.round(dailyRate * 21) - netUnits)
-          : 0;
+            ? Math.max(10, Math.round(dailyRate * 21) - netUnits)
+            : 0;
 
       const staffList = Object.entries(staffMap);
       const staff_breakdown = staffList
@@ -314,6 +339,26 @@ export async function getBranchCustodyDetailsAction(
         return null;
       }
     }
+    // Primary source: LIVE unified Supabase ledger (Ground Zero + Post-Cutoff CRM + /scan)
+    try {
+      const live = await buildLiveBranchLedgerSnapshot();
+      if (live.hasLiveData) {
+        if (live.detailsByBranch[branchName]) {
+          return live.detailsByBranch[branchName];
+        }
+        const cleanTarget = branchName.trim().toLowerCase();
+        const canonTarget = canonicalizeGroundZeroBranch(branchName).branch.trim().toLowerCase();
+        for (const [k, val] of Object.entries(live.detailsByBranch)) {
+          const kl = k.trim().toLowerCase();
+          if (kl === cleanTarget || kl === canonTarget) {
+            return val;
+          }
+        }
+      }
+    } catch (liveErr) {
+      console.error('Live branch custody details fallback warning:', liveErr);
+    }
+
     const detailsPath = path.join(process.cwd(), 'src/lib/shs/branch_custody_details.json');
     if (!fs.existsSync(detailsPath)) {
       await syncScrapedCacheToSnapshotsAction();
@@ -362,7 +407,121 @@ export async function getStaffCustodyHistoryAction(
     let totalInboundAccessories = 0;
     let totalOutboundAccessories = 0;
 
-    if (fs.existsSync(CACHE_FILE)) {
+    // Load transfer history live from Supabase (works on Vercel & local; falls back to CACHE_FILE if empty)
+    let loadedFromSupabase = false;
+    try {
+      const admin = createAdminClient();
+      const safeName = staffName.trim().replace(/[,%()]/g, '');
+      if (safeName && !safeName.toLowerCase().includes('branch store')) {
+        const [{ data: inboundTr }, { data: outboundTr }] = await Promise.all([
+          admin
+            .from('shs_transfers')
+            .select('allot_no, allot_time, sender, receiver, allot_status')
+            .ilike('receiver', safeName)
+            .order('allot_time', { ascending: false })
+            .limit(150),
+          admin
+            .from('shs_transfers')
+            .select('allot_no, allot_time, sender, receiver, allot_status')
+            .ilike('sender', safeName)
+            .order('allot_time', { ascending: false })
+            .limit(150),
+        ]);
+
+        const combined = new Map<string, any>();
+        for (const t of [...(inboundTr || []), ...(outboundTr || [])]) {
+          const st = String(t.allot_status || '').trim();
+          if (st === 'Reject Inventory Entry' || st === 'Draft') continue;
+          if (!combined.has(t.allot_no)) combined.set(t.allot_no, t);
+        }
+
+        const allotNos = Array.from(combined.keys());
+        if (allotNos.length > 0) {
+          loadedFromSupabase = true;
+          const itemsByAllot = new Map<string, any[]>();
+          for (let i = 0; i < allotNos.length; i += 100) {
+            const { data: items } = await admin
+              .from('shs_transfer_items')
+              .select('allot_no, serial_number, paygo_no, sku, is_serialized, quantity, status')
+              .in('allot_no', allotNos.slice(i, i + 100));
+            for (const it of items || []) {
+              const st = String(it.status || '').trim();
+              if (st === 'Reject Inventory Entry' || st === 'Draft') continue;
+              const arr = itemsByAllot.get(it.allot_no) || [];
+              arr.push(it);
+              itemsByAllot.set(it.allot_no, arr);
+            }
+          }
+
+          for (const [allotNo, order] of combined.entries()) {
+            const senderRaw = String(order.sender || '').trim();
+            const receiverRaw = String(order.receiver || '').trim();
+            const isInbound = normStaffName(receiverRaw) === targetNorm;
+            const direction: 'INBOUND' | 'OUTBOUND' = isInbound ? 'INBOUND' : 'OUTBOUND';
+            const counterparty = isInbound ? senderRaw || 'Lagos HQ' : receiverRaw || 'Branch Staff';
+
+            const rawItems = itemsByAllot.get(allotNo) || [];
+            const devices = rawItems
+              .filter((it) => it.is_serialized !== false && Boolean(it.serial_number))
+              .map((it) => {
+                const sku = String(it.sku || '').trim().toUpperCase();
+                return {
+                  sn: String(it.serial_number || '').trim(),
+                  paygo_no: String(it.paygo_no || '').trim() || null,
+                  sku,
+                  label: getSkuLabel(sku),
+                  status: String(it.status || order.allot_status || 'Completed').trim(),
+                };
+              });
+
+            const accCounter = new Map<string, number>();
+            for (const it of rawItems) {
+              if (it.is_serialized !== false && it.serial_number) continue;
+              const sku = String(it.sku || '').trim().toUpperCase();
+              const qty = Number(it.quantity) || 1;
+              if (!sku || qty <= 0) continue;
+              accCounter.set(sku, (accCounter.get(sku) || 0) + qty);
+            }
+
+            const accessories: SkuBreakdownItem[] = Array.from(accCounter.entries()).map(
+              ([sku, quantity]) => ({
+                sku,
+                label: getSkuLabel(sku),
+                quantity,
+              })
+            );
+
+            const unitsCount = devices.length;
+            const accessoriesCount = accessories.reduce((acc, a) => acc + a.quantity, 0);
+            if (isInbound) {
+              totalInboundUnits += unitsCount;
+              totalInboundAccessories += accessoriesCount;
+            } else {
+              totalOutboundUnits += unitsCount;
+              totalOutboundAccessories += accessoriesCount;
+            }
+
+            transactions.push({
+              allot_no: allotNo,
+              allot_time: String(order.allot_time || '').trim(),
+              direction,
+              sender: senderRaw,
+              receiver: receiverRaw,
+              counterparty,
+              status: String(order.allot_status || 'Inbound Completed').trim(),
+              units_count: unitsCount,
+              accessories_count: accessoriesCount,
+              devices,
+              accessories,
+            });
+          }
+        }
+      }
+    } catch {
+      // Fall back to local cache if present
+    }
+
+    if (!loadedFromSupabase && fs.existsSync(CACHE_FILE)) {
       const cache = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf-8'));
       for (const [allotNo, order] of Object.entries(cache) as any) {
         const orderStatus = String(order.allot_status || '').trim();
@@ -1873,46 +2032,56 @@ export async function getShsAnalyticsDataAction(
     })
   );
 
-  // Chart 3: SKU & Accessory Distribution
+  // Chart 3: SKU & Accessory Distribution (Live Supabase Ledger -> fallback to static JSON)
   const detailsPath = path.join(process.cwd(), 'src/lib/shs/branch_custody_details.json');
   const skuStats = new Map<
     string,
     { scrHeld: number; fieldHeld: number; soldCount: number; category: 'SHS' | 'ACCESSORY' }
   >();
 
-  if (fs.existsSync(detailsPath)) {
+  let detailsMap: Record<string, BranchCustodyInspectorData> | null = null;
+  try {
+    const live = await buildLiveBranchLedgerSnapshot();
+    if (live.hasLiveData) {
+      detailsMap = live.detailsByBranch;
+    }
+  } catch {
+    // ignore
+  }
+  if (!detailsMap && fs.existsSync(detailsPath)) {
     try {
-      const detailsMap: Record<string, BranchCustodyInspectorData> = JSON.parse(
-        fs.readFileSync(detailsPath, 'utf-8')
-      );
-      for (const [br, bData] of Object.entries(detailsMap)) {
-        if (!matchesBranch(br)) continue;
-        for (const c of bData.custodians || []) {
-          for (const d of c.devices || []) {
-            if (!skuStats.has(d.sku)) {
-              skuStats.set(d.sku, { scrHeld: 0, fieldHeld: 0, soldCount: 0, category: 'SHS' });
-            }
-            const st = skuStats.get(d.sku)!;
-            if (c.role === 'SCR') st.scrHeld += 1;
-            else st.fieldHeld += 1;
+      detailsMap = JSON.parse(fs.readFileSync(detailsPath, 'utf-8'));
+    } catch {
+      detailsMap = null;
+    }
+  }
+
+  if (detailsMap) {
+    for (const [br, bData] of Object.entries(detailsMap)) {
+      if (!matchesBranch(br)) continue;
+      for (const c of bData.custodians || []) {
+        for (const d of c.devices || []) {
+          if (!skuStats.has(d.sku)) {
+            skuStats.set(d.sku, { scrHeld: 0, fieldHeld: 0, soldCount: 0, category: 'SHS' });
           }
-          for (const a of c.accessories || []) {
-            if (!skuStats.has(a.sku)) {
-              skuStats.set(a.sku, {
-                scrHeld: 0,
-                fieldHeld: 0,
-                soldCount: 0,
-                category: 'ACCESSORY',
-              });
-            }
-            const st = skuStats.get(a.sku)!;
-            if (c.role === 'SCR') st.scrHeld += a.quantity;
-            else st.fieldHeld += a.quantity;
+          const st = skuStats.get(d.sku)!;
+          if (c.role === 'SCR') st.scrHeld += 1;
+          else st.fieldHeld += 1;
+        }
+        for (const a of c.accessories || []) {
+          if (!skuStats.has(a.sku)) {
+            skuStats.set(a.sku, {
+              scrHeld: 0,
+              fieldHeld: 0,
+              soldCount: 0,
+              category: 'ACCESSORY',
+            });
           }
+          const st = skuStats.get(a.sku)!;
+          if (c.role === 'SCR') st.scrHeld += a.quantity;
+          else st.fieldHeld += a.quantity;
         }
       }
-    } catch {
-      // ignore
     }
   }
 

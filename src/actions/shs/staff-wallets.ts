@@ -14,6 +14,12 @@
 import { revalidatePath } from 'next/cache';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
+import { canonicalizeGroundZeroBranch, canonicalizeSku } from '@/lib/shs/ground-zero-engine';
+import {
+  makeBranchStoreWallet,
+  replayLiveShsLedger,
+  resolveGroundZeroCutoffIso,
+} from '@/lib/shs/live-ledger-engine';
 
 export interface StaffWalletSummary {
   staffId: string;
@@ -72,10 +78,6 @@ export interface StaffWalletsOverviewResult {
     totalAccessoryUnits: number;
     totalMovements: number;
   };
-}
-
-function normalizeName(name: string): string {
-  return name.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 async function fetchAllRoster(admin: ReturnType<typeof createAdminClient>) {
@@ -178,296 +180,17 @@ export async function syncStaffWalletsAction(): Promise<{
     };
   }
 
-  const [{ data: gzConfig }, { data: baselineRows }, roster] = await Promise.all([
-    admin.from('ground_zero_config').select('*').eq('id', 'default').maybeSingle(),
-    admin.from('ground_zero_baseline').select('*'),
-    fetchAllRoster(admin),
-  ]);
-
-  // Build canonical staff lookup (prefer active crm_code by name+branch, then name alone)
-  const byNameBranch = new Map<string, (typeof roster)[number]>();
-  const byNameOnly = new Map<string, (typeof roster)[number]>();
-  for (const r of roster) {
-    const nbKey = `${normalizeName(r.staff_name)}||${normalizeName(r.branch || '')}`;
-    const nKey = normalizeName(r.staff_name);
-    if (!byNameBranch.has(nbKey) || r.is_active) byNameBranch.set(nbKey, r);
-    if (!byNameOnly.has(nKey) || r.is_active) byNameOnly.set(nKey, r);
-  }
-
-  const isBranchStorePlaceholder = (rawName: string, branch: string): boolean => {
-    const clean = normalizeName(rawName);
-    const b = normalizeName(branch);
-    if (!clean) return true;
-    if (!b) return false;
-    const storeVariants = new Set([
-      b,
-      `${b} branch`,
-      `${b} scr`,
-      `${b} branch scr`,
-      `${b} store`,
-      `${b} branch store`,
-      `${b} office`,
-      `${b} warehouse`,
-      'branch scr',
-      'branch store',
-    ]);
-    return storeVariants.has(clean);
-  };
-
-  const makeBranchStoreWallet = (branch: string) => {
-    const cleanBranch = (branch || 'Unassigned').trim();
-    return {
-      staffId: `BRANCH_STORE:${normalizeName(cleanBranch)}`,
-      staffName: `${cleanBranch} — Branch Store`,
-      staffRole: 'BRANCH_STORE',
-      branch: cleanBranch,
-    };
-  };
-
-  const resolveStaff = (name: string, branch: string, fallbackRole = 'DSA') => {
-    const cleanName = (name || '').trim();
-    if (isBranchStorePlaceholder(cleanName, branch)) {
-      return makeBranchStoreWallet(branch);
-    }
-    const nbKey = `${normalizeName(cleanName)}||${normalizeName(branch || '')}`;
-    const match = byNameBranch.get(nbKey) || byNameOnly.get(normalizeName(cleanName));
-    if (match) {
-      return {
-        staffId: match.crm_code || `ROSTER:${match.id}`,
-        staffName: match.staff_name,
-        staffRole: match.role || fallbackRole,
-        branch: match.branch || branch || 'Unassigned',
-      };
-    }
-    return {
-      staffId: `STAFF:${normalizeName(branch || 'hq')}:${normalizeName(cleanName)}`,
-      staffName: cleanName,
-      staffRole: fallbackRole,
-      branch: branch || 'Unassigned',
-    };
-  };
-
-  // Remove any legacy duplicate synthetic opening rows before re-seeding canonical Branch Store wallets
-  await admin
-    .from('staff_wallet_movements')
-    .delete()
-    .eq('event_type', 'GROUND_ZERO_OPENING')
-    .like('staff_id', 'STAFF:%');
-
-  const asOfIso: string =
-    gzConfig?.as_of_date || gzConfig?.updated_at || new Date().toISOString();
-
-  const openingBatch: Array<Record<string, any>> = [];
-  const heldSerialOwner = new Map<string, string>(); // sn -> staffId
-
-  // Stage A: Opening Balances from Ground Zero Baseline (never modifies baseline!)
-  for (const row of baselineRows || []) {
-    const branch = String(row.branch || 'Unknown');
-    const sku = String(row.sku || '');
-    if (row.is_serialized) {
-      const serials = Array.isArray(row.confirmed_serials) ? row.confirmed_serials : [];
-      for (const item of serials) {
-        const sn = String(item?.sn || '').trim().toUpperCase();
-        if (!sn) continue;
-        const staff = resolveStaff(item?.holder || '', branch, item?.role || 'DSA');
-        heldSerialOwner.set(sn, staff.staffId);
-        openingBatch.push({
-          staff_id: staff.staffId,
-          staff_name: staff.staffName,
-          staff_role: staff.staffRole,
-          branch: staff.branch,
-          sku,
-          is_serialized: true,
-          serial_number: sn,
-          qty_delta: 1,
-          event_type: 'GROUND_ZERO_OPENING',
-          source_ref: `GZ:${branch}:${sku}:${sn}`,
-          counterparty: 'Ground Zero Baseline',
-          notes: `Opening balance (${item?.source || 'CRM'})`,
-          event_at: asOfIso,
-        });
-      }
-    } else if (Number(row.physical_qty || 0) > 0) {
-      const store = makeBranchStoreWallet(branch);
-      openingBatch.push({
-        staff_id: store.staffId,
-        staff_name: store.staffName,
-        staff_role: store.staffRole,
-        branch: store.branch,
-        sku,
-        is_serialized: false,
-        serial_number: null,
-        qty_delta: Number(row.physical_qty),
-        event_type: 'GROUND_ZERO_OPENING',
-        source_ref: `GZ_ACC:${branch}:${sku}`,
-        counterparty: 'Ground Zero Baseline',
-        notes: 'Opening physical accessory count',
-        event_at: asOfIso,
-      });
-    }
-  }
-
-  // Upsert opening chunks in parallel batches of 5 for fast sync
-  let insertedOpening = 0;
-  const openingChunks: Array<Array<Record<string, any>>> = [];
-  for (let i = 0; i < openingBatch.length; i += 400) {
-    openingChunks.push(openingBatch.slice(i, i + 400));
-  }
-  for (let i = 0; i < openingChunks.length; i += 5) {
-    const group = openingChunks.slice(i, i + 5);
-    const results = await Promise.all(
-      group.map((chunk) =>
-        admin
-          .from('staff_wallet_movements')
-          .upsert(chunk, { onConflict: 'staff_id,source_ref', ignoreDuplicates: true })
-          .then((r) => (r.error ? 0 : chunk.length))
-      )
-    );
-    insertedOpening += results.reduce((s, n) => s + n, 0);
-  }
-
-  // Stage B: Post-Cutoff CRM Transfers (Newton's Law: debit sender, credit receiver)
-  const postCutoffBatch: Array<Record<string, any>> = [];
-  let serialGuardAlerts = 0;
-
-  const { data: postTransfers } = await admin
-    .from('shs_transfers')
-    .select('id, transfer_no, from_person, to_person, branch, transfer_time')
-    .gt('transfer_time', asOfIso)
-    .order('transfer_time', { ascending: true })
-    .limit(500);
-
-  if (postTransfers && postTransfers.length > 0) {
-    const transferNos = postTransfers.map((t) => t.transfer_no).filter(Boolean);
-    const { data: transferItems } = await admin
-      .from('shs_transfer_items')
-      .select('transfer_no, sku, serial_number, quantity')
-      .in('transfer_no', transferNos);
-
-    const itemsByNo = new Map<string, any[]>();
-    for (const it of transferItems || []) {
-      const list = itemsByNo.get(it.transfer_no) || [];
-      list.push(it);
-      itemsByNo.set(it.transfer_no, list);
-    }
-
-    for (const tr of postTransfers) {
-      const items = itemsByNo.get(tr.transfer_no) || [];
-      const sender = tr.from_person ? resolveStaff(tr.from_person, tr.branch || '', 'TSE') : null;
-      const receiver = tr.to_person ? resolveStaff(tr.to_person, tr.branch || '', 'DSA') : null;
-
-      for (const it of items) {
-        const sn = it.serial_number ? String(it.serial_number).trim().toUpperCase() : null;
-        const qty = Math.max(1, Number(it.quantity || 1));
-        const isSer = Boolean(sn);
-        const itemKey = sn || `${it.sku}:${qty}`;
-
-        if (sender) {
-          postCutoffBatch.push({
-            staff_id: sender.staffId,
-            staff_name: sender.staffName,
-            staff_role: sender.staffRole,
-            branch: sender.branch,
-            sku: it.sku || 'UNKNOWN',
-            is_serialized: isSer,
-            serial_number: sn,
-            qty_delta: isSer ? -1 : -qty,
-            event_type: 'CRM_TRANSFER_OUT',
-            source_ref: `CRM_TR_OUT:${tr.transfer_no}:${itemKey}`,
-            counterparty: receiver?.staffName || tr.to_person || 'Branch',
-            notes: `CRM Transfer ${tr.transfer_no}`,
-            event_at: tr.transfer_time,
-          });
-        }
-        if (receiver) {
-          if (sn) heldSerialOwner.set(sn, receiver.staffId);
-          postCutoffBatch.push({
-            staff_id: receiver.staffId,
-            staff_name: receiver.staffName,
-            staff_role: receiver.staffRole,
-            branch: receiver.branch,
-            sku: it.sku || 'UNKNOWN',
-            is_serialized: isSer,
-            serial_number: sn,
-            qty_delta: isSer ? 1 : qty,
-            event_type: 'CRM_TRANSFER_IN',
-            source_ref: `CRM_TR_IN:${tr.transfer_no}:${itemKey}`,
-            counterparty: sender?.staffName || tr.from_person || 'HQ',
-            notes: `CRM Transfer ${tr.transfer_no}`,
-            event_at: tr.transfer_time,
-          });
-        }
-      }
-    }
-  }
-
-  // Stage C: Post-Cutoff CRM Sales (amount_paid > 0 only; Pending Down Payment excluded)
-  const { data: postSales } = await admin
-    .from('shs_sales')
-    .select('order_no, sn, sku, dsa_name, branch, order_date, amount_paid')
-    .gt('order_date', asOfIso)
-    .gt('amount_paid', 0)
-    .order('order_date', { ascending: true })
-    .limit(500);
-
-  const alertBatch: Array<Record<string, any>> = [];
-  for (const sale of postSales || []) {
-    const sn = String(sale.sn || '').trim().toUpperCase();
-    if (!sn) continue;
-    const seller = resolveStaff(sale.dsa_name || '', sale.branch || '', 'DSA');
-
-    // Newton's Law Serial Guard check: if SN is not in this wallet, queue a Serial Guard alert
-    const recordedOwner = heldSerialOwner.get(sn);
-    if (!recordedOwner || recordedOwner !== seller.staffId) {
-      serialGuardAlerts += 1;
-      alertBatch.push({
-        serial_number: sn,
-        sku: sale.sku || 'UNKNOWN',
-        branch: seller.branch,
-        event_type: 'WALLET_UNMATCHED_SALE',
-        details: `Order ${sale.order_no}: ${seller.staffName} sold ${sn}, which was not held in their wallet (current holder: ${recordedOwner || 'UNMAPPED'}).`,
-        status: 'OPEN',
-      });
-    }
-
-    heldSerialOwner.delete(sn);
-    postCutoffBatch.push({
-      staff_id: seller.staffId,
-      staff_name: seller.staffName,
-      staff_role: seller.staffRole,
-      branch: seller.branch,
-      sku: sale.sku || 'UNKNOWN',
-      is_serialized: true,
-      serial_number: sn,
-      qty_delta: -1,
-      event_type: 'CRM_SALE',
-      source_ref: `CRM_SALE:${sale.order_no}:${sn}`,
-      counterparty: `Order ${sale.order_no}`,
-      notes: 'Verified CRM Sale',
-      event_at: sale.order_date,
-    });
-  }
-
-  if (alertBatch.length > 0) {
-    await admin.from('ground_zero_serial_alerts').insert(alertBatch);
-  }
-
-  let insertedPostCutoff = 0;
-  for (let i = 0; i < postCutoffBatch.length; i += 400) {
-    const chunk = postCutoffBatch.slice(i, i + 400);
-    const { error } = await admin
-      .from('staff_wallet_movements')
-      .upsert(chunk, { onConflict: 'staff_id,source_ref', ignoreDuplicates: true });
-    if (!error) insertedPostCutoff += chunk.length;
-  }
+  const res = await replayLiveShsLedger({ syncInventoryUnits: true });
 
   revalidatePath('/shs/wallets');
+  revalidatePath('/shs/records');
+  revalidatePath('/scan');
   return {
-    success: true,
-    message: `Staff wallets synced (as-of ${new Date(asOfIso).toLocaleDateString('en-GB')}): ${insertedOpening} opening balance entries, ${insertedPostCutoff} post-cutoff movements${serialGuardAlerts > 0 ? `, ${serialGuardAlerts} Serial Guard alert(s)` : ''}.`,
-    insertedOpening,
-    insertedPostCutoff,
-    serialGuardAlerts,
+    success: res.success,
+    message: res.message,
+    insertedOpening: res.openingRows,
+    insertedPostCutoff: res.postCutoffTransfers + res.postCutoffSales + res.postCutoffAftersales,
+    serialGuardAlerts: res.serialGuardAlerts,
   };
 }
 
@@ -488,42 +211,97 @@ export async function recordBranchScanWalletEvent(input: {
     const admin = createAdminClient();
     const isDebit = input.eventType === 'BRANCH_SCAN_OUT' || input.eventType === 'CLAIM_OUT';
     const sign = isDebit ? -1 : 1;
-    const staffId = `PROFILE:${input.actorUserId}`;
     const nowIso = new Date().toISOString();
+
+    const store = makeBranchStoreWallet(input.branchName);
+    const branchClean = store.branch;
+
+    // For outgoing serialized units, look up the current holder wallet in staff_wallet_movements
+    // so we debit whoever currently holds the SN (preserving Newton's Law conservation).
+    const holderBySn = new Map<
+      string,
+      { staffId: string; staffName: string; staffRole: string; branch: string }
+    >();
+    if (isDebit && input.serials.length > 0) {
+      const snList = input.serials.map((s) => s.serialNumber.trim().toUpperCase()).filter(Boolean);
+      const { data: snMoves } = await admin
+        .from('staff_wallet_movements')
+        .select('staff_id, staff_name, staff_role, branch, serial_number, qty_delta, event_at')
+        .in('serial_number', snList)
+        .order('event_at', { ascending: true });
+
+      const netBySnStaff = new Map<string, Map<string, { qty: number; meta: any }>>();
+      for (const m of snMoves || []) {
+        const sn = String(m.serial_number || '').trim().toUpperCase();
+        if (!sn) continue;
+        let sm = netBySnStaff.get(sn);
+        if (!sm) {
+          sm = new Map();
+          netBySnStaff.set(sn, sm);
+        }
+        const prev = sm.get(m.staff_id);
+        sm.set(m.staff_id, {
+          qty: (prev?.qty || 0) + Number(m.qty_delta || 0),
+          meta: m,
+        });
+      }
+      for (const [sn, sm] of netBySnStaff.entries()) {
+        for (const [staffId, info] of sm.entries()) {
+          if (info.qty > 0) {
+            holderBySn.set(sn, {
+              staffId,
+              staffName: info.meta.staff_name,
+              staffRole: info.meta.staff_role,
+              branch: info.meta.branch,
+            });
+            break;
+          }
+        }
+      }
+    }
 
     const rows: Array<Record<string, any>> = [];
     for (const s of input.serials) {
+      const sn = s.serialNumber.trim().toUpperCase();
+      if (!sn) continue;
+      const targetWallet = (isDebit && holderBySn.get(sn)) || store;
       rows.push({
-        staff_id: staffId,
-        staff_name: input.actorName,
-        staff_role: input.actorRole,
-        branch: input.branchName,
-        sku: s.sku || 'UNKNOWN',
+        staff_id: targetWallet.staffId,
+        staff_name: targetWallet.staffName,
+        staff_role: targetWallet.staffRole,
+        branch: isDebit ? targetWallet.branch : branchClean,
+        sku: canonicalizeSku(s.sku) || 'UNKNOWN',
         is_serialized: true,
-        serial_number: s.serialNumber,
+        serial_number: sn,
         qty_delta: sign,
         event_type: input.eventType,
-        source_ref: `${input.eventType}:${input.trackingNumber}:${s.serialNumber}`,
+        source_ref: `${input.eventType}:${input.trackingNumber}:${sn}`,
         counterparty: input.counterparty,
-        notes: input.notes || null,
+        notes: input.notes
+          ? `${input.notes} (by ${input.actorName})`
+          : `Scanned by ${input.actorName}`,
         event_at: nowIso,
       });
     }
     for (const a of input.accessories) {
       if (a.qty <= 0) continue;
+      const sku = canonicalizeSku(a.sku);
+      if (!sku) continue;
       rows.push({
-        staff_id: staffId,
-        staff_name: input.actorName,
-        staff_role: input.actorRole,
-        branch: input.branchName,
-        sku: a.sku,
+        staff_id: store.staffId,
+        staff_name: store.staffName,
+        staff_role: store.staffRole,
+        branch: branchClean,
+        sku,
         is_serialized: false,
         serial_number: null,
         qty_delta: sign * a.qty,
         event_type: input.eventType,
-        source_ref: `${input.eventType}:${input.trackingNumber}:ACC:${a.sku}`,
+        source_ref: `${input.eventType}:${input.trackingNumber}:ACC:${sku}`,
         counterparty: input.counterparty,
-        notes: input.notes || null,
+        notes: input.notes
+          ? `${input.notes} (by ${input.actorName})`
+          : `Scanned by ${input.actorName}`,
         event_at: nowIso,
       });
     }
@@ -580,10 +358,16 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
   }
 
   const [{ data: gzConfig }, roster, { rows: movements, migrationNeeded }] = await Promise.all([
-    admin.from('ground_zero_config').select('is_locked, as_of_date').eq('id', 'default').maybeSingle(),
+    admin
+      .from('ground_zero_config')
+      .select('is_locked, as_of_date, source_filename, updated_at')
+      .eq('id', 'default')
+      .maybeSingle(),
     fetchAllRoster(admin),
     fetchAllWalletMovements(admin, isScr ? myBranch : null),
   ]);
+
+  const effectiveAsOfIso = gzConfig ? resolveGroundZeroCutoffIso(gzConfig) : null;
 
   if (migrationNeeded) {
     return {
@@ -591,7 +375,7 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
       migrationNeeded: true,
       isScr,
       myBranch,
-      asOfDate: gzConfig?.as_of_date || null,
+      asOfDate: effectiveAsOfIso,
       isGroundZeroLocked: Boolean(gzConfig?.is_locked),
       branches: [],
       wallets: [],
@@ -632,12 +416,14 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
     let entry = grouped.get(m.staff_id);
     if (!entry) {
       const rosterRec = rosterByCode.get(m.staff_id);
+      const rawBr = rosterRec?.branch || m.branch;
+      const canonBr = canonicalizeGroundZeroBranch(rawBr);
       entry = {
         staffId: m.staff_id,
         staffName: rosterRec?.staff_name || m.staff_name,
         currentRole: rosterRec?.role || m.staff_role,
         rolesSet: new Set<string>(),
-        branch: rosterRec?.branch || m.branch,
+        branch: !canonBr.isUnclaimed ? canonBr.branch : rawBr,
         isActive: rosterRec ? rosterRec.is_active : true,
         serialBalances: new Map(),
         accessoryBalances: new Map(),
@@ -716,7 +502,7 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
     ok: true,
     isScr,
     myBranch,
-    asOfDate: gzConfig?.as_of_date || null,
+    asOfDate: effectiveAsOfIso,
     isGroundZeroLocked: Boolean(gzConfig?.is_locked),
     branches: Array.from(branchSet).sort(),
     wallets,
@@ -744,18 +530,24 @@ export async function getStaffWalletDetailAction(staffId: string): Promise<Staff
   }
 
   const admin = createAdminClient();
-  const { data: rows, error } = await admin
-    .from('staff_wallet_movements')
-    .select('*')
-    .eq('staff_id', staffId)
-    .order('event_at', { ascending: false })
-    .limit(500);
+  const movements: StaffWalletMovementRow[] = [];
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    const { data: rows, error } = await admin
+      .from('staff_wallet_movements')
+      .select('*')
+      .eq('staff_id', staffId)
+      .order('event_at', { ascending: false })
+      .range(from, from + pageSize - 1);
 
-  if (error) {
-    return { ok: false, error: error.message, summary: null, heldSerials: [], accessoryBalances: [], movements: [] };
+    if (error) {
+      return { ok: false, error: error.message, summary: null, heldSerials: [], accessoryBalances: [], movements: [] };
+    }
+    if (!rows || rows.length === 0) break;
+    movements.push(...(rows as StaffWalletMovementRow[]));
+    if (rows.length < pageSize) break;
   }
 
-  const movements = (rows || []) as StaffWalletMovementRow[];
   if (movements.length === 0) {
     return { ok: true, summary: null, heldSerials: [], accessoryBalances: [], movements: [] };
   }

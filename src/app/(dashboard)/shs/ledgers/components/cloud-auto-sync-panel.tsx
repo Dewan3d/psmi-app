@@ -65,9 +65,12 @@ export default function CloudAutoSyncPanel({ isAdmin }: { isAdmin: boolean }) {
     startTransition(async () => {
       const res = await triggerManualAutoSyncAction();
       if (res.success) {
+        const ledgerNote = res.ledger
+          ? ` | Live Ledger: ${res.ledger.postCutoffSales} sales, ${res.ledger.postCutoffTransfers} transfers, ${res.ledger.inventoryUnitsAligned} serials aligned.`
+          : '';
         setBanner({
           type: 'success',
-          message: `CRM Sync complete — Transfers: ${res.transfers.upserted} (${res.transfers.stagedHqOutbounds} new HQ outbounds staged for review), Details: ${res.details.processed} orders, Sales: ${res.sales.upserted}, After-Sales: ${res.aftersales.upserted}, Staff: ${res.staff.upserted}.`,
+          message: `CRM Sync complete — Transfers: ${res.transfers.upserted} (${res.transfers.stagedHqOutbounds} new HQ outbounds staged), Details: ${res.details.processed} orders, Sales: ${res.sales.upserted}, After-Sales: ${res.aftersales.upserted}, Staff: ${res.staff.upserted}.${ledgerNote}`,
         });
       } else {
         setBanner({

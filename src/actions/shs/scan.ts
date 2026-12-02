@@ -10,6 +10,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess, logAuditEvent } from '@/lib/auth/require-access';
 import { isPaygoBarcode } from '@/lib/shs/barcode-classifier';
 import { recordBranchScanWalletEvent } from '@/actions/shs/staff-wallets';
+import { clearLiveLedgerSnapshotCache } from '@/lib/shs/live-ledger-engine';
 import type { ReturnReason, UnitStatus } from '@/lib/types/database';
 
 export interface IncomingShipmentSummary {
@@ -394,9 +395,11 @@ export async function submitBranchSendOutAction(input: {
     notes: input.notes?.trim() || input.reason,
   });
 
+  clearLiveLedgerSnapshotCache();
   revalidatePath('/scan');
   revalidatePath('/shs/repossessed');
   revalidatePath('/shs/wallets');
+  revalidatePath('/shs/records');
   return {
     success: true,
     trackingNumber,
@@ -546,9 +549,11 @@ export async function confirmIncomingShipmentAction(input: {
     notes: input.notes?.trim() || undefined,
   });
 
+  clearLiveLedgerSnapshotCache();
   revalidatePath('/scan');
   revalidatePath('/shs/repossessed');
   revalidatePath('/shs/wallets');
+  revalidatePath('/shs/records');
   return {
     success: true,
     message: hasDiscrepancy
@@ -646,7 +651,10 @@ export async function submitReceiveClaimBatchAction(input: {
       continue;
     }
 
-    const effectiveFromLoc = unit?.location_id || input.fromLocationId;
+    const effectiveFromLoc =
+      unit && unit.status === 'IN_BRANCH' && unit.location_id
+        ? unit.location_id
+        : input.fromLocationId;
     const { error } = await admin.from('branch_pending_claims').insert({
       serial_number: sn,
       sku: unit?.sku || null,
@@ -798,16 +806,17 @@ export async function resolvePendingClaimAction(
   const nowIso = new Date().toISOString();
 
   if (decision === 'APPROVE') {
-    const { data: destLoc } = await admin
-      .from('locations')
-      .select('type')
-      .eq('id', claim.to_location_id)
-      .single();
+    const [{ data: fromLoc }, { data: destLoc }] = await Promise.all([
+      admin.from('locations').select('name, type').eq('id', claim.from_location_id).maybeSingle(),
+      admin.from('locations').select('name, type').eq('id', claim.to_location_id).maybeSingle(),
+    ]);
 
     const trackingNumber = `CLM-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.random()
       .toString(36)
       .slice(2, 6)
       .toUpperCase()}`;
+
+    const isAccessoryClaim = String(claim.serial_number || '').startsWith('ACC-');
 
     const { data: txn } = await admin
       .from('transactions')
@@ -828,21 +837,116 @@ export async function resolvePendingClaimAction(
       .select('id')
       .single();
 
-    if (txn) {
-      await admin.from('transaction_items').insert({
-        transaction_id: txn.id,
-        serial_number: claim.serial_number,
-      });
-    }
+    if (!isAccessoryClaim) {
+      if (txn) {
+        await admin.from('transaction_items').insert({
+          transaction_id: txn.id,
+          serial_number: claim.serial_number,
+        });
+      }
 
-    await admin
-      .from('inventory_units')
-      .update({
-        location_id: claim.to_location_id,
-        status: destLoc?.type === 'WAREHOUSE' ? 'IN_WAREHOUSE' : 'IN_BRANCH',
-        updated_at: nowIso,
-      })
-      .eq('serial_number', claim.serial_number);
+      const targetStatus: UnitStatus = destLoc?.type === 'WAREHOUSE' ? 'IN_WAREHOUSE' : 'IN_BRANCH';
+      const { data: existingUnit } = await admin
+        .from('inventory_units')
+        .select('serial_number, sku')
+        .eq('serial_number', claim.serial_number)
+        .maybeSingle();
+
+      if (existingUnit) {
+        await admin
+          .from('inventory_units')
+          .update({
+            location_id: claim.to_location_id,
+            status: targetStatus,
+            updated_at: nowIso,
+          })
+          .eq('serial_number', claim.serial_number);
+      } else if (claim.sku) {
+        const { data: prod } = await admin
+          .from('products')
+          .select('sku')
+          .eq('sku', claim.sku)
+          .maybeSingle();
+        if (prod) {
+          await admin.from('inventory_units').upsert(
+            {
+              serial_number: claim.serial_number,
+              sku: prod.sku,
+              status: targetStatus,
+              location_id: claim.to_location_id,
+              upload_date: nowIso,
+              updated_at: nowIso,
+            },
+            { onConflict: 'serial_number' }
+          );
+        }
+      }
+
+      const unitSku = existingUnit?.sku || claim.sku || 'UNKNOWN';
+      await Promise.all([
+        recordBranchScanWalletEvent({
+          actorUserId: auth.user.userId,
+          actorName: auth.user.fullName || 'SCR',
+          actorRole: auth.user.role,
+          branchName: fromLoc?.name || 'Branch',
+          eventType: 'CLAIM_OUT',
+          trackingNumber,
+          counterparty: destLoc?.name || 'Receiving Branch',
+          serials: [{ serialNumber: claim.serial_number, sku: unitSku }],
+          accessories: [],
+          notes: `Approved Claim ${trackingNumber}`,
+        }),
+        recordBranchScanWalletEvent({
+          actorUserId: claim.claimed_by || auth.user.userId,
+          actorName: auth.user.fullName || 'SCR',
+          actorRole: auth.user.role,
+          branchName: destLoc?.name || 'Branch',
+          eventType: 'CLAIM_IN',
+          trackingNumber,
+          counterparty: fromLoc?.name || 'Sending Branch',
+          serials: [{ serialNumber: claim.serial_number, sku: unitSku }],
+          accessories: [],
+          notes: `Approved Claim ${trackingNumber}`,
+        }),
+      ]);
+    } else if (claim.sku) {
+      const qtyMatch = String(claim.serial_number || '').match(/x(\d+)$/i);
+      const qty = Math.max(1, Number(qtyMatch?.[1] || 1));
+      if (txn) {
+        await admin.from('transaction_accessory_items').insert({
+          transaction_id: txn.id,
+          sku: claim.sku,
+          sent_qty: qty,
+          received_qty: qty,
+        });
+      }
+      await Promise.all([
+        recordBranchScanWalletEvent({
+          actorUserId: auth.user.userId,
+          actorName: auth.user.fullName || 'SCR',
+          actorRole: auth.user.role,
+          branchName: fromLoc?.name || 'Branch',
+          eventType: 'CLAIM_OUT',
+          trackingNumber,
+          counterparty: destLoc?.name || 'Receiving Branch',
+          serials: [],
+          accessories: [{ sku: claim.sku, qty }],
+          notes: `Approved Accessory Claim ${trackingNumber}`,
+        }),
+        recordBranchScanWalletEvent({
+          actorUserId: claim.claimed_by || auth.user.userId,
+          actorName: auth.user.fullName || 'SCR',
+          actorRole: auth.user.role,
+          branchName: destLoc?.name || 'Branch',
+          eventType: 'CLAIM_IN',
+          trackingNumber,
+          counterparty: fromLoc?.name || 'Sending Branch',
+          serials: [],
+          accessories: [{ sku: claim.sku, qty }],
+          notes: `Approved Accessory Claim ${trackingNumber}`,
+        }),
+      ]);
+    }
   }
 
   await admin
@@ -854,7 +958,10 @@ export async function resolvePendingClaimAction(
     })
     .eq('id', claimId);
 
+  clearLiveLedgerSnapshotCache();
   revalidatePath('/scan');
+  revalidatePath('/shs/wallets');
+  revalidatePath('/shs/records');
   return {
     success: true,
     message:

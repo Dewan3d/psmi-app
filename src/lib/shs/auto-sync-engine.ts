@@ -21,6 +21,7 @@ import {
   loginToBluettiCrm,
 } from '@/lib/shs/crm-client';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
+import { replayLiveShsLedger } from '@/lib/shs/live-ledger-engine';
 
 const CUTOFF_DATE = '2026-09-29';
 
@@ -54,6 +55,13 @@ export interface AutoSyncSummary {
   details: { processed: number; itemsInserted: number };
   sales: { fetched: number; upserted: number };
   aftersales: { fetched: number; upserted: number };
+  ledger?: {
+    asOfIso: string;
+    postCutoffTransfers: number;
+    postCutoffSales: number;
+    walletRowsUpserted: number;
+    inventoryUnitsAligned: number;
+  };
   ranAt: string;
 }
 
@@ -841,6 +849,20 @@ async function runShsAutoSyncWithToken(
       `Synced ${summary.aftersales.upserted} after-sales records`,
       summary.aftersales.upserted
     );
+
+    // ── 6. Replay Live SHS Ledger (Ground Zero + Post-Cutoff CRM -> Wallets + inventory_units) ──
+    try {
+      const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: true });
+      summary.ledger = {
+        asOfIso: ledgerRes.asOfIso,
+        postCutoffTransfers: ledgerRes.postCutoffTransfers,
+        postCutoffSales: ledgerRes.postCutoffSales,
+        walletRowsUpserted: ledgerRes.walletRowsUpserted,
+        inventoryUnitsAligned: ledgerRes.inventoryUnitsUpdated + ledgerRes.inventoryUnitsInserted,
+      };
+    } catch (ledgerErr: any) {
+      console.error('Non-fatal live ledger replay warning:', ledgerErr?.message || ledgerErr);
+    }
 
     summary.success = true;
     return summary;
