@@ -108,16 +108,18 @@ function AppLogo({ collapsed = false }: { collapsed?: boolean }) {
 function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [shsDropdownOpen, setShsDropdownOpen] = useState(() => pathname.startsWith('/shs'));
+  const [shsDropdownOpen, setShsDropdownOpen] = useState(
+    () => pathname.startsWith('/shs') || pathname.startsWith('/scan')
+  );
   const { profile, role, isViewer, isScr } = useUser();
 
   const profileName = profile?.full_name || '';
   const profileRole = role || '';
 
-  // Close sidebar on route change (mobile) and keep SHS dropdown open when inside /shs
+  // Close sidebar on route change (mobile) and keep SHS dropdown open when inside /shs or /scan
   useEffect(() => {
     setSidebarOpen(false);
-    if (pathname.startsWith('/shs')) {
+    if (pathname.startsWith('/shs') || pathname.startsWith('/scan')) {
       setShsDropdownOpen(true);
     }
   }, [pathname]);
@@ -128,6 +130,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   function isShsSubActive(subHref: string) {
+    // Exact match for /scan so /scan/history only highlights Scan History
+    if (subHref === '/scan') return pathname === '/scan';
     if (pathname === subHref || pathname.startsWith(`${subHref}/`)) return true;
     // Branch drill-down pages (/shs/[branch] and /shs/[branch]/[staff]) belong under Branch Stock Records
     if (
