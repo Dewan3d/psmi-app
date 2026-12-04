@@ -252,7 +252,7 @@ export async function fetchAllParallel<T = any>(
   return all;
 }
 
-function parseSaleProductDetail(detailStr?: string | null): {
+export function parseSaleProductDetail(detailStr?: string | null): {
   primaryUnitSku: string | null;
   accessories: Array<{ sku: string; qty: number }>;
 } {
@@ -1331,6 +1331,7 @@ const CLOUD_SNAPSHOT_KEYS = {
   LIVE_BRANCH_SNAPSHOT: 'live_branch_snapshot_v1',
   HQ_OUTBOUNDS_LOG: 'hq_outbounds_log_v1',
   ANALYTICS_AGGREGATES: 'analytics_aggregates_v1',
+  SALES_DAILY_ROLLUP: 'sales_analytics_rollup_v1',
 } as const;
 
 // Cloud snapshots in Supabase `shs_snapshots` stay valid up to 60 mins and are
@@ -2795,4 +2796,183 @@ export async function getCachedAnalyticsAggregates(opts?: {
     return fresh;
   }
   return getCachedAnalyticsAggregatesInternal().catch(() => loadOrComputeAnalyticsAggregates());
+}
+
+// ============================================================
+// PART F: COMPACT DAILY SALES ROLLUP (Powers Daily/Weekly/Monthly/Quarterly/Yearly/Custom)
+// ============================================================
+export type SalesDailyTuple = [
+  branchIdx: number,
+  date: string,
+  paidUnits: number,
+  paidAmount: number,
+  pendingUnits: number,
+  fullyPaidUnits: number,
+  normalUnits: number,
+  overdueUnits: number,
+  recoveredUnits: number,
+];
+
+export interface CachedSalesDailyRollup {
+  branches: string[];
+  daily: SalesDailyTuple[];
+  earliestDate: string;
+  latestDate: string;
+  totalPaidOrders: number;
+  totalPendingOrders: number;
+}
+
+async function computeSalesDailyRollupInternal(): Promise<CachedSalesDailyRollup> {
+  const admin = createAdminClient();
+
+  const [allSales, roster] = await Promise.all([
+    fetchAllParallel(
+      (from, to) =>
+        admin
+          .from('shs_sales')
+          .select('order_date, branch, dsa_name, commission_name, order_status, amount_paid')
+          .order('order_no', { ascending: true })
+          .range(from, to),
+      10,
+      1000
+    ),
+    fetchAllParallel(
+      (from, to) =>
+        admin
+          .from('shs_staff_roster')
+          .select('staff_name, branch, is_active')
+          .order('id', { ascending: true })
+          .range(from, to),
+      3,
+      1000
+    ),
+  ]);
+
+  const staffBranch = new Map<string, string>();
+  for (const r of roster) {
+    const nk = normStr(r.staff_name);
+    if (!nk) continue;
+    const c = canonicalizeGroundZeroBranch(r.branch);
+    if (!c.isUnclaimed && (!staffBranch.has(nk) || r.is_active)) {
+      staffBranch.set(nk, c.branch);
+    }
+  }
+
+  const branchIdxMap = new Map<string, number>();
+  const branches: string[] = [];
+  const getBranchIdx = (branch: string): number => {
+    const existing = branchIdxMap.get(branch);
+    if (existing !== undefined) return existing;
+    const idx = branches.length;
+    branches.push(branch);
+    branchIdxMap.set(branch, idx);
+    return idx;
+  };
+
+  const bucketMap = new Map<string, SalesDailyTuple>();
+  let earliestDate = '';
+  let latestDate = '';
+  let totalPaidOrders = 0;
+  let totalPendingOrders = 0;
+
+  for (const s of allSales) {
+    const rawDate = String(s.order_date || '').trim();
+    let dateOnly = rawDate.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) {
+      const parsed = new Date(rawDate);
+      if (Number.isNaN(parsed.getTime())) continue;
+      dateOnly = parsed.toISOString().slice(0, 10);
+    }
+
+    const st = String(s.order_status || '').trim().toLowerCase();
+    if (st.includes('refund') || st.includes('cancel')) continue;
+
+    const bCanon = canonicalizeGroundZeroBranch(s.branch, rawDate);
+    const agentNorm = normStr(s.commission_name || s.dsa_name);
+    const branch = !bCanon.isUnclaimed ? bCanon.branch : staffBranch.get(agentNorm) || '';
+    if (!branch || isHqEntity(branch)) continue;
+
+    const bIdx = getBranchIdx(branch);
+    const key = `${bIdx}|${dateOnly}`;
+    let tuple = bucketMap.get(key);
+    if (!tuple) {
+      tuple = [bIdx, dateOnly, 0, 0, 0, 0, 0, 0, 0];
+      bucketMap.set(key, tuple);
+    }
+
+    const amt = Number(s.amount_paid || 0);
+    const isPending = amt <= 0 || st.includes('pending');
+
+    if (isPending) {
+      tuple[4] += 1;
+      totalPendingOrders += 1;
+    } else {
+      tuple[2] += 1;
+      tuple[3] += Math.round(amt);
+      totalPaidOrders += 1;
+      if (st.includes('fully paid')) {
+        tuple[5] += 1;
+      } else if (st.includes('recover')) {
+        tuple[8] += 1;
+      } else if (st.includes('overdue') && !st.includes('previously')) {
+        tuple[7] += 1;
+      } else {
+        tuple[6] += 1;
+      }
+    }
+
+    if (!earliestDate || dateOnly < earliestDate) earliestDate = dateOnly;
+    if (!latestDate || dateOnly > latestDate) latestDate = dateOnly;
+  }
+
+  const daily = Array.from(bucketMap.values()).sort((a, b) =>
+    a[1] !== b[1] ? a[1].localeCompare(b[1]) : a[0] - b[0]
+  );
+
+  // Re-index branches alphabetically so dropdown/order is always deterministic
+  const sortedBranches = [...branches].sort((a, b) => a.localeCompare(b));
+  const remap = new Map<number, number>();
+  branches.forEach((b, oldIdx) => remap.set(oldIdx, sortedBranches.indexOf(b)));
+  for (const t of daily) {
+    t[0] = remap.get(t[0]) ?? t[0];
+  }
+
+  const fallbackToday = new Date().toISOString().slice(0, 10);
+  return {
+    branches: sortedBranches,
+    daily,
+    earliestDate: earliestDate || fallbackToday,
+    latestDate: latestDate || fallbackToday,
+    totalPaidOrders,
+    totalPendingOrders,
+  };
+}
+
+async function loadOrComputeSalesDailyRollup(): Promise<CachedSalesDailyRollup> {
+  const persisted = await readCloudSnapshot<CachedSalesDailyRollup>(
+    CLOUD_SNAPSHOT_KEYS.SALES_DAILY_ROLLUP
+  );
+  if (persisted && Array.isArray(persisted.daily) && Array.isArray(persisted.branches)) {
+    return persisted;
+  }
+  const fresh = await computeSalesDailyRollupInternal();
+  await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.SALES_DAILY_ROLLUP, fresh);
+  return fresh;
+}
+
+const getCachedSalesDailyRollupInternal = unstable_cache(
+  async () => loadOrComputeSalesDailyRollup(),
+  ['psmi-shs-sales-daily-rollup-v1'],
+  { revalidate: 120, tags: [SHS_LEDGER_CACHE_TAG] }
+);
+
+export async function getCachedSalesDailyRollup(opts?: {
+  forceFresh?: boolean;
+}): Promise<CachedSalesDailyRollup> {
+  if (opts?.forceFresh) {
+    const fresh = await computeSalesDailyRollupInternal();
+    await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.SALES_DAILY_ROLLUP, fresh);
+    return fresh;
+  }
+  return getCachedSalesDailyRollupInternal().catch(() => loadOrComputeSalesDailyRollup());
 }

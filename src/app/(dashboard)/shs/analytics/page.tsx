@@ -1,10 +1,12 @@
 'use client';
 
 // ============================================================
-// PSMI System — SHS Stock & Conversion Analytics (/shs/analytics)
+// PSMI System — Unified SHS Analytics (/shs/analytics)
+// Stock & Custody + Sales Performance (Daily/Weekly/Monthly/Quarterly/Yearly/Custom)
 // ============================================================
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   TrendingUp,
   RefreshCw,
@@ -18,8 +20,20 @@ import {
 } from 'lucide-react';
 import { getShsAnalyticsDataAction } from '@/actions/shs/integrity-engine';
 import type { ShsAnalyticsData } from '@/lib/types/shs';
+import type { SalesGranularity } from '@/actions/shs/sales-analytics';
+import SalesAnalyticsView from './components/sales-analytics-view';
 
+type AnalyticsTab = 'stock' | 'sales';
 type SkuCategoryFilter = 'ALL' | 'SHS' | 'ACCESSORY';
+
+const VALID_GRANULARITIES = new Set<SalesGranularity>([
+  'DAILY',
+  'WEEKLY',
+  'MONTHLY',
+  'QUARTERLY',
+  'YEARLY',
+  'CUSTOM',
+]);
 
 const FUNNEL_BAR_COLORS = [
   'bg-slate-900',
@@ -37,12 +51,45 @@ const FUNNEL_DOT_COLORS = [
   'bg-indigo-600',
 ];
 
-export default function ShsAnalyticsPage() {
-  const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
+function ShsAnalyticsPageInner() {
+  const searchParams = useSearchParams();
+
+  const [activeView, setActiveView] = useState<AnalyticsTab>(() =>
+    searchParams.get('view') === 'sales' ? 'sales' : 'stock'
+  );
+  const [selectedBranch, setSelectedBranch] = useState<string>(
+    () => searchParams.get('branch') || 'ALL'
+  );
+  const [salesGranularity, setSalesGranularity] = useState<SalesGranularity>(() => {
+    const raw = String(searchParams.get('granularity') || '').toUpperCase() as SalesGranularity;
+    return VALID_GRANULARITIES.has(raw) ? raw : 'MONTHLY';
+  });
+  const [salesAnchorDate, setSalesAnchorDate] = useState<string>(
+    () => searchParams.get('anchor') || ''
+  );
+  const [salesBranches, setSalesBranches] = useState<string[]>([]);
+  const [salesRefreshSignal, setSalesRefreshSignal] = useState(0);
+
   const [skuCategory, setSkuCategory] = useState<SkuCategoryFilter>('ALL');
   const [data, setData] = useState<ShsAnalyticsData | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [loadedStockBranch, setLoadedStockBranch] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Sync URL query params cleanly without full page reloads
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (activeView === 'sales') params.set('view', 'sales');
+    if (selectedBranch !== 'ALL') params.set('branch', selectedBranch);
+    if (activeView === 'sales') {
+      if (salesGranularity !== 'MONTHLY') params.set('granularity', salesGranularity);
+      if (salesAnchorDate) params.set('anchor', salesAnchorDate);
+    }
+    const qs = params.toString();
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    window.history.replaceState(null, '', nextUrl);
+  }, [activeView, selectedBranch, salesGranularity, salesAnchorDate]);
 
   const loadAnalytics = useCallback(async (branchArg: string) => {
     setIsLoading(true);
@@ -50,6 +97,7 @@ export default function ShsAnalyticsPage() {
     try {
       const res = await getShsAnalyticsDataAction(branchArg);
       setData(res);
+      setLoadedStockBranch(branchArg);
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load SHS analytics right now.');
     } finally {
@@ -57,14 +105,29 @@ export default function ShsAnalyticsPage() {
     }
   }, []);
 
+  // Load Stock Analytics only when Stock tab is active (avoids unnecessary work when landing on Sales tab)
   useEffect(() => {
-    loadAnalytics('ALL');
-  }, [loadAnalytics]);
+    if (activeView === 'stock' && loadedStockBranch !== selectedBranch) {
+      loadAnalytics(selectedBranch);
+    }
+  }, [activeView, selectedBranch, loadedStockBranch, loadAnalytics]);
 
   const handleBranchSelect = (branch: string) => {
     setSelectedBranch(branch);
-    loadAnalytics(branch);
   };
+
+  const handleRefresh = () => {
+    if (activeView === 'stock') {
+      loadAnalytics(selectedBranch);
+    } else {
+      setSalesRefreshSignal((n) => n + 1);
+    }
+  };
+
+  const mergedBranches = useMemo(() => {
+    const set = new Set<string>([...(data?.branches || []), ...salesBranches]);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [data?.branches, salesBranches]);
 
   const filteredSkus = useMemo(() => {
     const list = data?.skuDistributionChart || [];
@@ -102,7 +165,7 @@ export default function ShsAnalyticsPage() {
   );
 
   const isNetworkWide = selectedBranch === 'ALL';
-  const showSkeleton = isLoading && !data;
+  const showSkeleton = (isLoading || loadedStockBranch !== selectedBranch) && !data;
 
   return (
     <div className="space-y-5 pb-12">
@@ -115,7 +178,7 @@ export default function ShsAnalyticsPage() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl font-bold tracking-tight text-slate-900">
-                SHS Stock &amp; Conversion Analytics
+                SHS Analytics
               </h1>
               {isNetworkWide ? (
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
@@ -134,7 +197,9 @@ export default function ShsAnalyticsPage() {
               )}
             </div>
             <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-              Live branch custody distribution, weekly dispatch-to-sales velocity, SKU volume, and field conversion rates.
+              {activeView === 'stock'
+                ? 'Live branch custody distribution, weekly dispatch-to-sales velocity, SKU volume, and field conversion rates.'
+                : 'Verified branch sales volume, collections, and sale-by-sale order details across daily, weekly, monthly, quarterly, and yearly horizons.'}
             </p>
           </div>
         </div>
@@ -147,11 +212,11 @@ export default function ShsAnalyticsPage() {
             id="analytics-branch-select"
             value={selectedBranch}
             onChange={(e) => handleBranchSelect(e.target.value)}
-            disabled={isLoading && !data}
+            disabled={activeView === 'stock' && isLoading && !data}
             className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 min-w-[190px] focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 disabled:opacity-50"
           >
-            <option value="ALL">All Branches ({data?.branches.length ?? 0})</option>
-            {(data?.branches || []).map((b) => (
+            <option value="ALL">All Branches ({mergedBranches.length})</option>
+            {mergedBranches.map((b) => (
               <option key={b} value={b}>
                 {b} Branch
               </option>
@@ -160,16 +225,66 @@ export default function ShsAnalyticsPage() {
 
           <button
             type="button"
-            onClick={() => loadAnalytics(selectedBranch)}
-            disabled={isLoading}
+            onClick={handleRefresh}
+            disabled={activeView === 'stock' && isLoading}
             aria-label="Refresh analytics"
             title="Refresh"
             className="p-2 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-1"
           >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${activeView === 'stock' && isLoading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
+
+      {/* ── Segmented View Switcher: Stock & Custody | Sales Performance ── */}
+      <div
+        role="tablist"
+        aria-label="Analytics lens"
+        className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/75"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'stock'}
+          onClick={() => setActiveView('stock')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            activeView === 'stock'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Boxes className="w-3.5 h-3.5" />
+          <span>Stock &amp; Custody</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'sales'}
+          onClick={() => setActiveView('sales')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            activeView === 'sales'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>Sales Performance</span>
+        </button>
+      </div>
+
+      {activeView === 'sales' ? (
+        <SalesAnalyticsView
+          selectedBranch={selectedBranch}
+          onSelectBranch={handleBranchSelect}
+          onBranchesLoaded={setSalesBranches}
+          granularity={salesGranularity}
+          onChangeGranularity={setSalesGranularity}
+          anchorDate={salesAnchorDate}
+          onChangeAnchorDate={setSalesAnchorDate}
+          refreshSignal={salesRefreshSignal}
+        />
+      ) : (
+        <>
 
       {/* ── Error Banner ──────────────────────────────────────── */}
       {loadError && (
@@ -771,6 +886,24 @@ export default function ShsAnalyticsPage() {
           </div>
         </section>
       </div>
+        </>
+      )}
     </div>
+  );
+}
+
+export default function ShsAnalyticsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-5 pb-12 animate-pulse">
+          <div className="h-12 w-72 bg-slate-200/70 rounded-xl" />
+          <div className="h-10 w-64 bg-slate-200/70 rounded-xl" />
+          <div className="h-32 bg-white border border-slate-200 rounded-2xl" />
+        </div>
+      }
+    >
+      <ShsAnalyticsPageInner />
+    </Suspense>
   );
 }
