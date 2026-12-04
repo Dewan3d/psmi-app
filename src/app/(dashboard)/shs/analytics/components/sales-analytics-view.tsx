@@ -1478,15 +1478,15 @@ export default function SalesAnalyticsView({
                                         DSA Agent
                                       </span>
                                       <span className="font-semibold text-slate-900">
-                                        {order.dsaName}
+                                        {order.commissionName || order.dsaName}
                                       </span>
                                     </div>
                                     <div>
                                       <span className="text-[11px] text-slate-500 block">
-                                        Commission Credit
+                                        Service Rep / TSE
                                       </span>
                                       <span className="font-semibold text-slate-900">
-                                        {order.commissionName || order.dsaName}
+                                        {order.dsaName}
                                       </span>
                                     </div>
                                     <div>

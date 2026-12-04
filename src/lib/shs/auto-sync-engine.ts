@@ -776,6 +776,7 @@ async function runShsAutoSyncWithToken(
         order_date: parseIsoOrNow(s.orderDate),
         customer_name: s.customerName || null,
         dsa_name: s.dsaName || 'Direct / Branch Sale',
+        commission_name: s.commissionName || null,
         branch: normalizeShsBranchName(s.branch, s.orderDate),
         sn: s.sn || null,
         product_name: s.productName || null,

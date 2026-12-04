@@ -231,6 +231,7 @@ export interface CrmSaleRow {
   branch: string | null;
   customer_name: string | null;
   dsa_name: string | null;
+  commission_name: string | null;
   sn: string | null;
   product_name: string | null;
   product_detail: string | null;
@@ -256,14 +257,14 @@ export async function getCrmSalesPageAction(opts: {
   let query = admin
     .from('shs_sales')
     .select(
-      'order_no, order_date, branch, customer_name, dsa_name, sn, product_name, product_detail, order_status, amount_paid',
+      'order_no, order_date, branch, customer_name, dsa_name, commission_name, sn, product_name, product_detail, order_status, amount_paid',
       { count: 'exact' }
     );
 
   if (q) {
     const safe = q.replace(/[,%()]/g, '');
     query = query.or(
-      `order_no.ilike.%${safe}%,sn.ilike.%${safe}%,customer_name.ilike.%${safe}%,dsa_name.ilike.%${safe}%,branch.ilike.%${safe}%`
+      `order_no.ilike.%${safe}%,sn.ilike.%${safe}%,customer_name.ilike.%${safe}%,dsa_name.ilike.%${safe}%,commission_name.ilike.%${safe}%,branch.ilike.%${safe}%`
     );
   }
 

@@ -569,7 +569,7 @@ export async function replayLiveShsLedger(opts?: {
       (from, to) =>
         admin
           .from('shs_sales')
-          .select('order_no, order_date, customer_name, dsa_name, branch, sn, product_name, product_detail, order_status, amount_paid')
+          .select('order_no, order_date, customer_name, dsa_name, commission_name, branch, sn, product_name, product_detail, order_status, amount_paid')
           .gt('order_date', asOfIso)
           .gt('amount_paid', 0)
           .order('order_date', { ascending: true })
@@ -942,7 +942,7 @@ export async function replayLiveShsLedger(opts?: {
       const saleBranch = !saleBranchCanon.isUnclaimed
         ? saleBranchCanon.branch
         : normalizeShsBranchName(sale.branch, sale.order_date);
-      const seller = resolveStaff(sale.dsa_name || '', saleBranch, 'DSA');
+      const seller = resolveStaff(sale.commission_name || sale.dsa_name || '', saleBranch, 'DSA');
       const effectiveBranch =
         saleBranch && saleBranch !== 'Other' && saleBranch !== 'Unclaimed'
           ? saleBranch

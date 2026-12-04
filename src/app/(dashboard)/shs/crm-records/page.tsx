@@ -564,7 +564,17 @@ export default function CrmSyncRecordsPage() {
                       </td>
                       <td className="px-4 py-2.5">
                         <div className="font-medium text-slate-900">{row.customer_name || '—'}</div>
-                        <div className="text-slate-500">DSA: {row.dsa_name || '—'}</div>
+                        <div className="text-slate-600">
+                          DSA: {row.commission_name || row.dsa_name || '—'}
+                        </div>
+                        {row.commission_name &&
+                          row.dsa_name &&
+                          row.commission_name.trim().toLowerCase() !==
+                            row.dsa_name.trim().toLowerCase() && (
+                            <div className="text-[11px] text-slate-500">
+                              TSE: {row.dsa_name}
+                            </div>
+                          )}
                       </td>
                       <td className="px-4 py-2.5 font-mono text-indigo-700">{row.sn || '—'}</td>
                       <td className="px-4 py-2.5">
