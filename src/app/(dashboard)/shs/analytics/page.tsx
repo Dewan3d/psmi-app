@@ -2,7 +2,7 @@
 
 // ============================================================
 // PSMI System — Unified SHS Analytics (/shs/analytics)
-// Stock & Custody + Sales Performance (Daily/Weekly/Monthly/Quarterly/Yearly/Custom)
+// Stock & Custody + Sales Performance + Branch Breakdown
 // ============================================================
 
 import { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
@@ -17,13 +17,15 @@ import {
   ArrowRight,
   AlertTriangle,
   X,
+  Building2,
 } from 'lucide-react';
 import { getShsAnalyticsDataAction } from '@/actions/shs/integrity-engine';
 import type { ShsAnalyticsData } from '@/lib/types/shs';
 import type { SalesGranularity } from '@/actions/shs/sales-analytics';
 import SalesAnalyticsView from './components/sales-analytics-view';
+import BranchBreakdownView from './components/branch-breakdown-view';
 
-type AnalyticsTab = 'stock' | 'sales';
+type AnalyticsTab = 'stock' | 'sales' | 'branches';
 type SkuCategoryFilter = 'ALL' | 'SHS' | 'ACCESSORY';
 
 const VALID_GRANULARITIES = new Set<SalesGranularity>([
@@ -54,9 +56,12 @@ const FUNNEL_DOT_COLORS = [
 function ShsAnalyticsPageInner() {
   const searchParams = useSearchParams();
 
-  const [activeView, setActiveView] = useState<AnalyticsTab>(() =>
-    searchParams.get('view') === 'sales' ? 'sales' : 'stock'
-  );
+  const [activeView, setActiveView] = useState<AnalyticsTab>(() => {
+    const raw = searchParams.get('view');
+    if (raw === 'sales') return 'sales';
+    if (raw === 'branches') return 'branches';
+    return 'stock';
+  });
   const [selectedBranch, setSelectedBranch] = useState<string>(
     () => searchParams.get('branch') || 'ALL'
   );
@@ -81,8 +86,9 @@ function ShsAnalyticsPageInner() {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
     if (activeView === 'sales') params.set('view', 'sales');
+    if (activeView === 'branches') params.set('view', 'branches');
     if (selectedBranch !== 'ALL') params.set('branch', selectedBranch);
-    if (activeView === 'sales') {
+    if (activeView === 'sales' || activeView === 'branches') {
       if (salesGranularity !== 'MONTHLY') params.set('granularity', salesGranularity);
       if (salesAnchorDate) params.set('anchor', salesAnchorDate);
     }
@@ -199,7 +205,9 @@ function ShsAnalyticsPageInner() {
             <p className="text-sm text-slate-600 mt-1 max-w-2xl">
               {activeView === 'stock'
                 ? 'Live branch custody distribution, weekly dispatch-to-sales velocity, SKU volume, and field conversion rates.'
-                : 'Verified branch sales volume, collections, and sale-by-sale order details across daily, weekly, monthly, quarterly, and yearly horizons.'}
+                : activeView === 'branches'
+                  ? 'Side-by-side branch sales scorecards, period-by-period comparison matrix, top DSAs, and branch drill-downs across every time horizon.'
+                  : 'Verified branch sales volume, collections, and sale-by-sale order details across daily, weekly, monthly, quarterly, and yearly horizons.'}
             </p>
           </div>
         </div>
@@ -236,11 +244,11 @@ function ShsAnalyticsPageInner() {
         </div>
       </div>
 
-      {/* ── Segmented View Switcher: Stock & Custody | Sales Performance ── */}
+      {/* ── Segmented View Switcher: Stock & Custody | Sales Performance | Branch Breakdown ── */}
       <div
         role="tablist"
         aria-label="Analytics lens"
-        className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/75"
+        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/75"
       >
         <button
           type="button"
@@ -270,6 +278,20 @@ function ShsAnalyticsPageInner() {
           <TrendingUp className="w-3.5 h-3.5" />
           <span>Sales Performance</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'branches'}
+          onClick={() => setActiveView('branches')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            activeView === 'branches'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          <span>Branch Breakdown</span>
+        </button>
       </div>
 
       {activeView === 'sales' ? (
@@ -282,6 +304,22 @@ function ShsAnalyticsPageInner() {
           anchorDate={salesAnchorDate}
           onChangeAnchorDate={setSalesAnchorDate}
           refreshSignal={salesRefreshSignal}
+        />
+      ) : activeView === 'branches' ? (
+        <BranchBreakdownView
+          selectedBranch={selectedBranch}
+          onBranchesLoaded={setSalesBranches}
+          granularity={salesGranularity}
+          onChangeGranularity={setSalesGranularity}
+          anchorDate={salesAnchorDate}
+          onChangeAnchorDate={setSalesAnchorDate}
+          refreshSignal={salesRefreshSignal}
+          onInspectBranchSales={(branch, targetAnchorDate, targetGranularity) => {
+            setSelectedBranch(branch);
+            if (targetGranularity) setSalesGranularity(targetGranularity);
+            if (targetAnchorDate) setSalesAnchorDate(targetAnchorDate);
+            setActiveView('sales');
+          }}
         />
       ) : (
         <>
