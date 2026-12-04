@@ -5,9 +5,10 @@
 // ============================================================
 // - SCR users ONLY see notifications for their assigned branch
 //   (incoming shipments, pending claims, Ground Zero updates).
-// - HQ / Admin users see HQ operational notifications plus
-//   branch scan escalations (pending claims, accessory shortfalls,
-//   and Ground Zero submissions awaiting approval).
+// - HQ / Admin / Viewer users see strictly chronological real-time
+//   operational notifications (newest first), while persistent
+//   Low Stock states are returned separately in deterministic
+//   severity order so they never bury new events.
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
@@ -26,8 +27,24 @@ export interface AppNotification {
   severity?: 'critical' | 'warning' | 'info' | 'success';
 }
 
+export interface LowStockNotificationItem {
+  sku: string;
+  modelName: string;
+  count: number;
+  threshold: number;
+  severity: 'critical' | 'warning';
+  linkUrl: string;
+}
+
+function toMs(ts?: string | null): number {
+  if (!ts) return 0;
+  const ms = new Date(ts).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 export async function getSystemNotifications(): Promise<{
   data: AppNotification[];
+  lowStock: LowStockNotificationItem[];
   error: string | null;
 }> {
   try {
@@ -37,7 +54,7 @@ export async function getSystemNotifications(): Promise<{
     } = await authClient.auth.getUser();
 
     if (!user) {
-      return { data: [], error: null };
+      return { data: [], lowStock: [], error: null };
     }
 
     let supabase: any;
@@ -64,7 +81,7 @@ export async function getSystemNotifications(): Promise<{
     // ── SCR BRANCH-SCOPED NOTIFICATIONS (Single parallel round-trip) ──
     if (role === 'SCR') {
       if (!locationId) {
-        return { data: [], error: null };
+        return { data: [], lowStock: [], error: null };
       }
 
       const [incomingRes, claimsAgainstRes, myClaimsRes, gzUpdatesRes] = await Promise.all([
@@ -168,11 +185,11 @@ export async function getSystemNotifications(): Promise<{
         });
       }
 
-      notifications.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-      return { data: notifications.slice(0, 20), error: null };
+      notifications.sort((a, b) => toMs(b.timestamp) - toMs(a.timestamp));
+      return { data: notifications.slice(0, 25), lowStock: [], error: null };
     }
 
-    // ── HQ / ADMIN NOTIFICATIONS (Single parallel round-trip; 9x faster!) ──
+    // ── HQ / ADMIN / VIEWER NOTIFICATIONS (Single parallel round-trip) ──
     const [
       recentInboundsRes,
       verifiedSalesRes,
@@ -198,7 +215,7 @@ export async function getSystemNotifications(): Promise<{
         `)
         .eq('type', 'INBOUND')
         .order('created_at', { ascending: false })
-        .limit(8),
+        .limit(10),
       supabase
         .from('transactions')
         .select(`
@@ -215,11 +232,12 @@ export async function getSystemNotifications(): Promise<{
         .eq('verified', true)
         .in('route', ['B2B', 'B2C'])
         .order('created_at', { ascending: false })
-        .limit(8),
+        .limit(10),
       supabase
         .from('products')
         .select('sku, model_name, low_stock_threshold')
-        .gt('low_stock_threshold', 0),
+        .gt('low_stock_threshold', 0)
+        .order('model_name', { ascending: true }),
       supabase
         .from('inventory_stock_summary')
         .select('sku, status, count'),
@@ -235,7 +253,7 @@ export async function getSystemNotifications(): Promise<{
         .eq('verified', false)
         .in('route', ['B2B', 'B2C'])
         .order('created_at', { ascending: false })
-        .limit(5),
+        .limit(10),
       supabase
         .from('transactions')
         .select(`
@@ -250,7 +268,7 @@ export async function getSystemNotifications(): Promise<{
         .in('return_reason', ['FAULTY_REPLACEMENT', 'FAULTY_DEFECT', 'REPOSSESSED'])
         .eq('shipment_status', 'PENDING')
         .order('created_at', { ascending: false })
-        .limit(6),
+        .limit(8),
       supabase
         .from('branch_pending_claims')
         .select(`
@@ -262,19 +280,19 @@ export async function getSystemNotifications(): Promise<{
         `)
         .eq('status', 'PENDING_CLAIM')
         .order('created_at', { ascending: false })
-        .limit(5),
+        .limit(8),
       supabase
         .from('transaction_accessory_items')
         .select('id, sku, sent_qty, received_qty, discrepancy_qty, created_at')
         .neq('discrepancy_qty', 0)
         .order('created_at', { ascending: false })
-        .limit(5),
+        .limit(8),
       supabase
         .from('ground_zero_verifications')
         .select('id, branch, sku, created_at')
         .eq('status', 'PENDING_REVIEW')
         .order('created_at', { ascending: false })
-        .limit(5),
+        .limit(8),
     ]);
 
     for (const ib of recentInboundsRes.data || []) {
@@ -292,48 +310,20 @@ export async function getSystemNotifications(): Promise<{
 
     for (const sale of verifiedSalesRes.data || []) {
       const units = sale.transaction_items?.[0]?.count || 0;
+      // Use created_at (or sold_at only if newer than created_at) so backdated sale dates don't scramble feed order
+      const effectiveTs =
+        sale.sold_at && toMs(sale.sold_at) > toMs(sale.created_at)
+          ? sale.sold_at
+          : sale.created_at;
       notifications.push({
         id: `sale-${sale.id}`,
         type: 'SALE_VERIFIED',
         title: 'Order Verified & Turned to Sale',
         description: `${sale.customer_name || 'Customer'} • ${units} unit(s) verified as SOLD (${sale.route})`,
-        timestamp: sale.sold_at || sale.created_at,
+        timestamp: effectiveTs,
         linkUrl: `/sales`,
         severity: 'success',
       });
-    }
-
-    // Low Stock Alerts via aggregated inventory_stock_summary view (zero raw unit scan!)
-    const lowStockProducts = lowStockProductsRes.data || [];
-    const summaryRows = stockSummaryRes.data || [];
-    if (lowStockProducts.length > 0 && summaryRows.length > 0) {
-      const everInboundedSkus = new Set<string>();
-      const warehouseCounts: Record<string, number> = {};
-      for (const row of summaryRows) {
-        everInboundedSkus.add(row.sku);
-        if (row.status === 'IN_WAREHOUSE') {
-          warehouseCounts[row.sku] = (warehouseCounts[row.sku] || 0) + (Number(row.count) || 0);
-        }
-      }
-
-      let lowStockAdded = 0;
-      for (const prod of lowStockProducts) {
-        if (lowStockAdded >= 8) break;
-        if (!everInboundedSkus.has(prod.sku)) continue;
-        const count = warehouseCounts[prod.sku] || 0;
-        if (count < prod.low_stock_threshold) {
-          lowStockAdded += 1;
-          notifications.push({
-            id: `low-stock-${prod.sku}`,
-            type: 'ALERT',
-            title: 'Low Stock Alert',
-            description: `${prod.model_name} (${prod.sku}) is at ${count} warehouse units (Threshold: ${prod.low_stock_threshold})`,
-            timestamp: new Date().toISOString(),
-            linkUrl: `/inventory/${prod.sku}`,
-            severity: count === 0 ? 'critical' : 'warning',
-          });
-        }
-      }
     }
 
     for (const ps of pendingSalesRes.data || []) {
@@ -406,11 +396,52 @@ export async function getSystemNotifications(): Promise<{
       }
     }
 
-    // Sort combined notifications newest first
-    notifications.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    // Persistent Low Stock states — separated from real-time event feed and deterministically sorted
+    const lowStock: LowStockNotificationItem[] = [];
+    const lowStockProducts = lowStockProductsRes.data || [];
+    const summaryRows = stockSummaryRes.data || [];
+    if (lowStockProducts.length > 0 && summaryRows.length > 0) {
+      const everInboundedSkus = new Set<string>();
+      const warehouseCounts: Record<string, number> = {};
+      for (const row of summaryRows) {
+        everInboundedSkus.add(row.sku);
+        if (row.status === 'IN_WAREHOUSE') {
+          warehouseCounts[row.sku] = (warehouseCounts[row.sku] || 0) + (Number(row.count) || 0);
+        }
+      }
 
-    return { data: notifications.slice(0, 25), error: null };
+      for (const prod of lowStockProducts) {
+        if (!everInboundedSkus.has(prod.sku)) continue;
+        const count = warehouseCounts[prod.sku] || 0;
+        const threshold = Number(prod.low_stock_threshold) || 0;
+        if (count < threshold) {
+          lowStock.push({
+            sku: prod.sku,
+            modelName: prod.model_name || prod.sku,
+            count,
+            threshold,
+            severity: count === 0 ? 'critical' : 'warning',
+            linkUrl: `/inventory/${prod.sku}`,
+          });
+        }
+      }
+
+      // Deterministic severity order: 0-unit Out-of-Stock first, then lowest % of threshold, then SKU
+      lowStock.sort((a, b) => {
+        if (a.count === 0 && b.count > 0) return -1;
+        if (b.count === 0 && a.count > 0) return 1;
+        const ratioA = a.threshold > 0 ? a.count / a.threshold : 1;
+        const ratioB = b.threshold > 0 ? b.count / b.threshold : 1;
+        if (ratioA !== ratioB) return ratioA - ratioB;
+        return a.modelName.localeCompare(b.modelName) || a.sku.localeCompare(b.sku);
+      });
+    }
+
+    // Strictly newest-first chronological sort for all real-time notifications
+    notifications.sort((a, b) => toMs(b.timestamp) - toMs(a.timestamp));
+
+    return { data: notifications.slice(0, 30), lowStock, error: null };
   } catch (err: any) {
-    return { data: [], error: err.message || 'Failed to fetch notifications' };
+    return { data: [], lowStock: [], error: err.message || 'Failed to fetch notifications' };
   }
 }
