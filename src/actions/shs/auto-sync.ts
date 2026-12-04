@@ -45,6 +45,16 @@ export async function getAutoSyncDashboardStateAction(): Promise<{
   syncStates: SyncStateRow[];
   pendingRoleReviews: PendingRoleReviewItem[];
 }> {
+  const auth = await verifyAdminUser('getAutoSyncDashboardState');
+  if (!auth.ok) {
+    return {
+      hasToken: false,
+      tokenUpdatedAt: null,
+      syncStates: [],
+      pendingRoleReviews: [],
+    };
+  }
+
   const admin = createAdminClient();
 
   const [tokenRes, statesRes, reviewsRes] = await Promise.all([

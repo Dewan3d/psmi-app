@@ -38,10 +38,12 @@ import {
   downloadFilteredScanLogExcel,
   formatReasonLabel,
 } from '@/lib/shs/scan-exports';
+import { useUser } from '../../components/user-context';
 
 type QuickTab = 'ALL' | 'IN_TRANSIT' | 'RECEIVED' | 'CLAIMS' | 'ISSUES';
 
 export default function BranchScanHistoryPage() {
+  const { canScan } = useUser();
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -256,13 +258,15 @@ export default function BranchScanHistoryPage() {
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <Link
-            href="/scan"
-            className="w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shrink-0 active:scale-95 transition"
-            aria-label="Back to Branch Scan"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
+          {canScan && (
+            <Link
+              href="/scan"
+              className="w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shrink-0 active:scale-95 transition"
+              aria-label="Back to Branch Scan"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+          )}
           <div className="min-w-0">
             <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
               {isScr && myLocationName ? `${myLocationName} History` : 'Scan History'}
@@ -418,12 +422,14 @@ export default function BranchScanHistoryPage() {
               </p>
             </div>
             {entries.length === 0 ? (
-              <Link
-                href="/scan"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
-              >
-                Open Branch Scan <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
+              canScan ? (
+                <Link
+                  href="/scan"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                >
+                  Open Branch Scan <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              ) : null
             ) : (
               <button
                 type="button"

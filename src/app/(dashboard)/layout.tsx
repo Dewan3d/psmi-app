@@ -111,7 +111,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   const [shsDropdownOpen, setShsDropdownOpen] = useState(
     () => pathname.startsWith('/shs') || pathname.startsWith('/scan')
   );
-  const { profile, role, isViewer, isScr } = useUser();
+  const { profile, role, isAdmin, isViewer, isScr } = useUser();
 
   const profileName = profile?.full_name || '';
   const profileRole = role || '';
@@ -152,8 +152,18 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   // Filter navigation by role:
-  // - SCR: strictly SHS -> Branch Stock Records & Verify Mode (plus /scan in Phase 3)
-  // - Viewer: hides Settings & SKU Swap
+  // - SCR: strictly SHS -> Branch Stock Records, Verify Mode, Branch Scan, Scan History, Staff Wallets
+  // - Admin: full access to all pages including Admin-only SHS tools
+  // - Viewer / other non-Admin roles: hides Settings & SKU Swap (Viewer) and Admin-only SHS tools
+  //   (Ledgers, CRM Sync Records, Ground Zero Baseline, Branch Scan, Repossessed Stock)
+  const ADMIN_ONLY_SHS_HREFS = new Set([
+    '/shs/ledgers',
+    '/shs/crm-records',
+    '/shs/ground-zero',
+    '/scan',
+    '/shs/repossessed',
+  ]);
+
   const visibleNavItems = navItems
     .filter((item) => {
       if (isScr) {
@@ -175,6 +185,12 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
             { label: 'Scan History', href: '/scan/history' },
             { label: 'Staff Wallets', href: '/shs/wallets' },
           ],
+        };
+      }
+      if (!isAdmin && item.href === '/shs' && item.children) {
+        return {
+          ...item,
+          children: item.children.filter((sub) => !ADMIN_ONLY_SHS_HREFS.has(sub.href)),
         };
       }
       return item;

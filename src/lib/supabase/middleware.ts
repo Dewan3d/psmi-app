@@ -85,17 +85,16 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Enforce strict route allow-list for SCR users (SHS own branch stock, Verify Mode, and /scan only)
+  // Enforce route-level RBAC for SCR, Viewer, and other non-Admin roles
   // Optimization: Skip redundant `profiles` DB query on:
   //   1. Non-GET requests (Server Action POSTs enforce requireAccess() / getScrAssignedBranch() themselves)
-  //   2. Routes universally allowed for SCR and non-SCR users alike
+  //   2. Routes universally allowed for all authenticated roles (ADMIN, SCR, VIEWER, etc.)
   if (isAuthenticated && !isAuthPage && request.method === 'GET') {
     const pathname = request.nextUrl.pathname;
     const isUniversallyAllowedRoute =
       pathname === '/shs/records' ||
-      pathname.startsWith('/shs/ground-zero') ||
       pathname.startsWith('/shs/wallets') ||
-      pathname.startsWith('/scan');
+      pathname.startsWith('/scan/history');
 
     if (!isUniversallyAllowedRoute) {
       const { data: profile } = await supabase
@@ -104,9 +103,11 @@ export async function updateSession(request: NextRequest) {
         .eq('id', user.id)
         .maybeSingle();
 
-      if (profile?.role === 'SCR') {
+      const userRole = String(profile?.role || '').toUpperCase();
+
+      if (userRole === 'SCR') {
         const assignedLocName = String(
-          (profile.locations as unknown as { name?: string } | null)?.name || ''
+          (profile?.locations as unknown as { name?: string } | null)?.name || ''
         )
           .trim()
           .toLowerCase();
@@ -121,7 +122,30 @@ export async function updateSession(request: NextRequest) {
           }
         }
 
-        if (!isOwnBranchRoute) {
+        const isAllowedForScr =
+          pathname.startsWith('/shs/ground-zero') ||
+          pathname === '/scan' ||
+          isOwnBranchRoute;
+
+        if (!isAllowedForScr) {
+          const url = request.nextUrl.clone();
+          url.pathname = '/shs/records';
+          return NextResponse.redirect(url);
+        }
+      } else if (userRole !== 'ADMIN') {
+        // Admin-only SHS tools + Branch Scan (/scan) are blocked for Viewer and other non-Admin roles
+        const isAdminOnlyShsRoute =
+          pathname.startsWith('/shs/ledgers') ||
+          pathname.startsWith('/shs/crm-records') ||
+          pathname.startsWith('/shs/ground-zero') ||
+          pathname.startsWith('/shs/repossessed') ||
+          pathname === '/scan';
+
+        const isViewerBlockedRoute =
+          userRole === 'VIEWER' &&
+          (pathname.startsWith('/settings') || pathname.startsWith('/sku-swap'));
+
+        if (isAdminOnlyShsRoute || isViewerBlockedRoute) {
           const url = request.nextUrl.clone();
           url.pathname = '/shs/records';
           return NextResponse.redirect(url);

@@ -971,10 +971,10 @@ export async function resolvePendingClaimAction(
   };
 }
 
-// ── 4. Repossessed Holding Section Actions ────────────────────
+// ── 4. Repossessed Holding Section Actions (Admin-only) ───────
 export async function getRepossessedUnitsAction() {
   const auth = await requireAccess({
-    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'SCR'],
+    roles: ['ADMIN'],
     actionName: 'getRepossessedUnits',
     resourceTable: 'inventory_units',
   });
@@ -1053,7 +1053,7 @@ export async function updateRepossessedUnitAction(input: {
   notes?: string;
 }): Promise<{ success: boolean; message: string }> {
   const auth = await requireAccess({
-    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    roles: ['ADMIN'],
     actionName: `repossessed_${input.action}`,
     resourceTable: 'inventory_units',
     resourceId: input.serialNumber,

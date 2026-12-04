@@ -355,6 +355,30 @@ async function computeLiveSerialsSnapshot(admin: ReturnType<typeof createAdminCl
 }
 
 export async function getGroundZeroOverviewAction(): Promise<GroundZeroOverview> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'SCR'],
+    actionName: 'getGroundZeroOverview',
+    resourceTable: 'ground_zero_baseline',
+  });
+  if (!auth.ok) {
+    return {
+      migrationNeeded: false,
+      config: null,
+      rows: [],
+      counts: {
+        branches: 0,
+        matched: 0,
+        shortfalls: 0,
+        surpluses: 0,
+        verified: 0,
+        accessories: 0,
+        unclaimed: 0,
+        pendingVerifications: 0,
+        openAlerts: 0,
+      },
+    };
+  }
+
   const admin = createAdminClient();
 
   const cfgRes = await admin
@@ -825,6 +849,13 @@ export async function saveVerifyModeSessionAction(input: {
 }
 
 export async function getVerifyModeSessionsAction() {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'SCR'],
+    actionName: 'getVerifyModeSessions',
+    resourceTable: 'ground_zero_verifications',
+  });
+  if (!auth.ok) return [];
+
   const admin = createAdminClient();
   const { data } = await admin
     .from('ground_zero_verifications')
@@ -986,6 +1017,13 @@ export async function approveVerifyModeSessionAction(
 }
 
 export async function getUnclaimedPoolAction(opts?: { search?: string; page?: number }) {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'getUnclaimedPool',
+    resourceTable: 'ground_zero_unclaimed',
+  });
+  if (!auth.ok) return { rows: [], total: 0 };
+
   const admin = createAdminClient();
   const page = Math.max(1, opts?.page ?? 1);
   const pageSize = 50;
@@ -1228,6 +1266,13 @@ export async function runOngoingSerialGuardAction(): Promise<{
 }
 
 export async function getSerialGuardAlertsAction() {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'getSerialGuardAlerts',
+    resourceTable: 'ground_zero_serial_alerts',
+  });
+  if (!auth.ok) return [];
+
   const admin = createAdminClient();
   const { data } = await admin
     .from('ground_zero_serial_alerts')

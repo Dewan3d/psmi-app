@@ -9,7 +9,16 @@
 // ============================================================
 
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { fetchAllParallel } from '@/lib/shs/live-ledger-engine';
+
+async function requireCrmRecordsAdmin(actionName: string) {
+  return requireAccess({
+    roles: ['ADMIN'],
+    actionName,
+    resourceTable: 'shs_transfers',
+  });
+}
 
 export interface CrmRecordsOverview {
   counts: {
@@ -31,6 +40,22 @@ export interface CrmRecordsOverview {
 }
 
 export async function getCrmRecordsOverviewAction(): Promise<CrmRecordsOverview> {
+  const auth = await requireCrmRecordsAdmin('getCrmRecordsOverview');
+  if (!auth.ok) {
+    return {
+      counts: {
+        transfers: 0,
+        hqTransfers: 0,
+        transferItems: 0,
+        sales: 0,
+        aftersales: 0,
+        staffTotal: 0,
+        staffActive: 0,
+      },
+      syncStates: [],
+    };
+  }
+
   const admin = createAdminClient();
 
   const [
@@ -92,6 +117,9 @@ export async function getCrmTransfersPageAction(opts: {
   search?: string;
   onlyHq?: boolean;
 }): Promise<{ rows: CrmTransferRow[]; total: number }> {
+  const auth = await requireCrmRecordsAdmin('getCrmTransfersPage');
+  if (!auth.ok) return { rows: [], total: 0 };
+
   const admin = createAdminClient();
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 10), 100);
@@ -178,6 +206,9 @@ export async function getCrmTransferItemsAction(
   serialized: CrmTransferItemRow[];
   parts: CrmTransferItemRow[];
 }> {
+  const auth = await requireCrmRecordsAdmin('getCrmTransferItems');
+  if (!auth.ok) return { serialized: [], parts: [] };
+
   const admin = createAdminClient();
   const { data } = await admin
     .from('shs_transfer_items')
@@ -212,6 +243,9 @@ export async function getCrmSalesPageAction(opts: {
   pageSize?: number;
   search?: string;
 }): Promise<{ rows: CrmSaleRow[]; total: number }> {
+  const auth = await requireCrmRecordsAdmin('getCrmSalesPage');
+  if (!auth.ok) return { rows: [], total: 0 };
+
   const admin = createAdminClient();
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 10), 100);
@@ -268,6 +302,9 @@ export async function getCrmAftersalesPageAction(opts: {
   pageSize?: number;
   search?: string;
 }): Promise<{ rows: CrmAftersalesRow[]; total: number }> {
+  const auth = await requireCrmRecordsAdmin('getCrmAftersalesPage');
+  if (!auth.ok) return { rows: [], total: 0 };
+
   const admin = createAdminClient();
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 10), 100);
@@ -382,6 +419,9 @@ export async function getCrmStaffPageAction(opts: {
   roleFilter?: 'ALL' | 'SCR' | 'TSE' | 'DSA';
   activeOnly?: boolean;
 }): Promise<{ rows: CrmStaffRow[]; total: number }> {
+  const auth = await requireCrmRecordsAdmin('getCrmStaffPage');
+  if (!auth.ok) return { rows: [], total: 0 };
+
   const admin = createAdminClient();
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 10), 100);

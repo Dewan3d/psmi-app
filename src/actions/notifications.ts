@@ -348,6 +348,8 @@ export async function getSystemNotifications(): Promise<{
       });
     }
 
+    const scanNotifLink = role === 'ADMIN' ? '/scan?mode=receive' : '/scan/history';
+
     for (const hr of hqReturnsRes.data || []) {
       const reasonLabel =
         hr.return_reason === 'REPOSSESSED'
@@ -361,7 +363,7 @@ export async function getSystemNotifications(): Promise<{
         title: `Incoming ${reasonLabel}`,
         description: `${hr.tracking_number || 'Shipment'} from ${hr.from_loc?.name || 'Branch'} → ${hr.to_loc?.name || 'HQ'}${hr.linked_order_no ? ` (Order ${hr.linked_order_no})` : ''}.`,
         timestamp: hr.created_at,
-        linkUrl: `/scan?mode=receive`,
+        linkUrl: scanNotifLink,
         severity: hr.return_reason === 'REPOSSESSED' ? 'warning' : 'info',
       });
     }
@@ -373,7 +375,7 @@ export async function getSystemNotifications(): Promise<{
         title: 'Pending Branch Claim',
         description: `${cl.claiming_loc?.name || 'Branch'} claimed ${cl.serial_number} from ${cl.from_loc?.name || 'unknown branch'}.`,
         timestamp: cl.created_at,
-        linkUrl: `/scan?mode=receive`,
+        linkUrl: scanNotifLink,
         severity: 'warning',
       });
     }
@@ -385,21 +387,23 @@ export async function getSystemNotifications(): Promise<{
         title: 'Accessory Shortfall Flagged',
         description: `SKU ${sf.sku}: sent ${sf.sent_qty}, received ${sf.received_qty ?? 0}.`,
         timestamp: sf.created_at,
-        linkUrl: `/scan?mode=receive`,
+        linkUrl: scanNotifLink,
         severity: 'critical',
       });
     }
 
-    for (const gz of pendingGzRes.data || []) {
-      notifications.push({
-        id: `hq-gz-pending-${gz.id}`,
-        type: 'ALERT',
-        title: 'Ground Zero Verification Submitted',
-        description: `${gz.branch} submitted verification for ${gz.sku} — awaiting Admin approval.`,
-        timestamp: gz.created_at,
-        linkUrl: `/shs/ground-zero`,
-        severity: 'info',
-      });
+    if (role === 'ADMIN') {
+      for (const gz of pendingGzRes.data || []) {
+        notifications.push({
+          id: `hq-gz-pending-${gz.id}`,
+          type: 'ALERT',
+          title: 'Ground Zero Verification Submitted',
+          description: `${gz.branch} submitted verification for ${gz.sku} — awaiting Admin approval.`,
+          timestamp: gz.created_at,
+          linkUrl: `/shs/ground-zero`,
+          severity: 'info',
+        });
+      }
     }
 
     // Sort combined notifications newest first

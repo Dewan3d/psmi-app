@@ -27,7 +27,7 @@ function getStatusBadgeClasses(status: 'HEALTHY' | 'LOW_STOCK' | 'CRITICAL'): st
 }
 
 export default function ShsBranchStockRecordsPage() {
-  const { isScr } = useUser();
+  const { isAdmin, isScr } = useUser();
   const [summaries, setSummaries] = useState<BranchStockSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -181,13 +181,17 @@ export default function ShsBranchStockRecordsPage() {
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               Your SCR account must be assigned to an active branch (not a warehouse) to view branch stock records. Please contact an Admin if your branch assignment needs updating.
             </p>
-          ) : (
+          ) : isAdmin ? (
             <Link
               href="/shs/ledgers"
               className="mt-2 px-4 py-2.5 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-slate-800 transition inline-block"
             >
               Go to Ledgers
             </Link>
+          ) : (
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              No branch stock records are available yet. Please check back after the next sync.
+            </p>
           )}
         </div>
       ) : filteredSummaries.length === 0 ? (
