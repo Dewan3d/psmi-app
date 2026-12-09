@@ -19,8 +19,8 @@ export interface OutboundNotificationPayload {
 export async function sendWeChatOutboundNotification(
   payload: OutboundNotificationPayload
 ): Promise<{ success: boolean; error?: string }> {
-  // PushPlus token (can be configured via environment variable)
-  const pushPlusToken = process.env.PUSHPLUS_TOKEN || process.env.NEXT_PUBLIC_PUSHPLUS_TOKEN;
+  // PushPlus token (server-only environment variable)
+  const pushPlusToken = process.env.PUSHPLUS_TOKEN;
   const serverChanKey = process.env.SERVERCHAN_KEY;
 
   if (!pushPlusToken && !serverChanKey) {
@@ -48,7 +48,7 @@ ${payload.notes ? `- **Notes:** ${payload.notes}` : ''}
 
   try {
     if (pushPlusToken) {
-      const response = await fetch('http://www.pushplus.plus/send', {
+      const response = await fetch('https://www.pushplus.plus/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

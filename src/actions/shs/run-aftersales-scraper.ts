@@ -8,6 +8,7 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { syncScrapedCacheToSnapshotsAction } from './run-scraper';
 
 export interface AftersalesScraperStatus {
@@ -28,6 +29,23 @@ const CACHE_FILE = path.join(AFTERSALES_DIR, 'cache/aftersales_cache.json');
 const WORKER_SCRIPT = path.join(AFTERSALES_DIR, 'auto_aftersales_worker.py');
 
 export async function getAftersalesScraperStatusAction(): Promise<AftersalesScraperStatus> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'getAftersalesScraperStatusAction',
+    resourceTable: 'shs_aftersales_records',
+  });
+  if (!auth.ok) {
+    return {
+      isRunning: false,
+      stage: 'ERROR',
+      progress: 0,
+      total: 0,
+      percent: 0,
+      message: auth.error,
+      error: auth.error,
+    };
+  }
+
   try {
     if (!fs.existsSync(STATUS_FILE)) {
       return {
@@ -55,6 +73,14 @@ export async function getAftersalesScraperStatusAction(): Promise<AftersalesScra
 }
 
 export async function stopAftersalesScraperAction(): Promise<{ success: boolean; message: string }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'stopAftersalesScraperAction',
+    resourceTable: 'shs_aftersales_records',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, message: auth.error };
+
   try {
     fs.writeFileSync(STOP_SIGNAL_FILE, 'STOP');
 
@@ -90,6 +116,14 @@ export async function startAftersalesScraperAction(): Promise<{
   success: boolean;
   message: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'startAftersalesScraperAction',
+    resourceTable: 'shs_aftersales_records',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, message: auth.error };
+
   try {
     if (fs.existsSync(STOP_SIGNAL_FILE)) {
       try {
@@ -151,6 +185,14 @@ export async function syncAftersalesCacheToDatabaseAction(): Promise<{
   inserted: number;
   message: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'syncAftersalesCacheToDatabaseAction',
+    resourceTable: 'shs_aftersales_records',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, inserted: 0, message: auth.error };
+
   try {
     if (!fs.existsSync(CACHE_FILE)) {
       return { success: false, inserted: 0, message: 'No cached aftersales file found.' };

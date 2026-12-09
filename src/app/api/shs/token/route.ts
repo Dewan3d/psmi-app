@@ -1,14 +1,29 @@
+import { timingSafeEqual } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
 
+function safeSecretEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 function isAuthorized(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET?.trim();
   if (!secret) return false;
-  const auth = req.headers.get('authorization') || '';
-  if (auth === `Bearer ${secret}`) return true;
-  if ((req.headers.get('x-cron-secret') || '') === secret) return true;
+
+  const authHeader = (req.headers.get('authorization') || '').trim();
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer && safeSecretEquals(bearer, secret)) return true;
+  }
+
+  const headerSecret = (req.headers.get('x-cron-secret') || '').trim();
+  if (headerSecret && safeSecretEquals(headerSecret, secret)) return true;
+
   return false;
 }
 

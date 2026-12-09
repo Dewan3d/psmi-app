@@ -4,8 +4,8 @@
 // PSMI System — SHS Upload & Scraper Server Actions
 // ============================================================
 
-import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { fetchCrmOrderDetail } from '@/lib/shs/crm-client';
 import * as XLSX from 'xlsx';
 import { revalidatePath } from 'next/cache';
@@ -19,6 +19,14 @@ export async function uploadShsRosterAction(formData: FormData): Promise<{
   insertedCount: number;
   error?: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'uploadShsRosterAction',
+    resourceTable: 'shs_staff_roster',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, insertedCount: 0, error: auth.error };
+
   try {
     const file = formData.get('file') as File;
     if (!file) return { success: false, insertedCount: 0, error: 'No file provided' };
@@ -163,6 +171,14 @@ export async function uploadShsSalesAction(formData: FormData): Promise<{
   insertedCount: number;
   error?: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'uploadShsSalesAction',
+    resourceTable: 'shs_sales',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, insertedCount: 0, error: auth.error };
+
   try {
     const file = formData.get('file') as File;
     if (!file) return { success: false, insertedCount: 0, error: 'No file provided' };
@@ -247,6 +263,14 @@ export async function uploadShsTransfersAction(formData: FormData): Promise<{
   newScraped: number;
   error?: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'uploadShsTransfersAction',
+    resourceTable: 'shs_transfers',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, totalParsed: 0, newScraped: 0, error: auth.error };
+
   try {
     const file = formData.get('file') as File;
     const token = (formData.get('token') as string || process.env.BLUETTI_CRM_TOKEN || '').trim();

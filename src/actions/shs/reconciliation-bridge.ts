@@ -10,8 +10,8 @@
 // 4. Stages unmatched units in NEEDS_REVIEW with 1-click approval.
 // ============================================================
 
-import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { createOutboundTransaction, getFifoSerialsForQuantity } from '@/actions/outbound';
 import { createInboundTransaction, createInboundByQuantity } from '@/actions/inbound';
 import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
@@ -155,8 +155,8 @@ export interface PostCutoffSyncResult {
   message: string;
 }
 
-// ── Reconcile Single Post-Cutoff Allotment ────────────────────
-export async function reconcilePostCutoffAllotment(
+// ── Internal helper: Reconcile Single Post-Cutoff Allotment ───
+async function reconcilePostCutoffAllotment(
   allotNo: string,
   userId?: string
 ): Promise<PostCutoffSyncResult> {
@@ -367,34 +367,22 @@ export async function approveUnmatchedAllotmentAction(
   allotNo: string,
   options?: string | { userId?: string; autoInboundMissingParts?: boolean }
 ): Promise<ApproveAllotmentResult> {
-  const userId = typeof options === 'string' ? options : options?.userId;
   const autoInboundMissingParts =
     typeof options === 'object' ? Boolean(options?.autoInboundMissingParts) : false;
 
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const auth = await requireAccess({
+      roles: ['ADMIN'],
+      actionName: 'approveUnmatchedAllotmentAction',
+      resourceTable: 'shs_transfers',
+      resourceId: allotNo,
+      logSuccess: true,
+    });
+    if (!auth.ok) {
+      return { success: false, message: auth.error };
+    }
 
     const admin = createAdminClient();
-
-    if (!user) {
-      return { success: false, message: 'Unauthorized: You must be signed in as an Admin.' };
-    }
-
-    const { data: profile } = await admin
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (!profile || profile.role !== 'ADMIN') {
-      return {
-        success: false,
-        message: 'Permission denied: Only Admins can automatically process outbound shipments.',
-      };
-    }
 
     const { data: dbOrder } = await admin
       .from('shs_transfers')
@@ -487,7 +475,7 @@ export async function approveUnmatchedAllotmentAction(
       };
     }
 
-    const defaultUserId = user.id || userId || '00000000-0000-0000-0000-000000000000';
+    const defaultUserId = auth.user.userId;
 
     // Ensure all SKUs (including unregistered accessories like P-B300S-UN-GY-BL-010-P0) exist in products
     await ensureProductsRegistered(admin, serializedItems, partsItems);

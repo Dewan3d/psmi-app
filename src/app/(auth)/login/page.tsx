@@ -16,7 +16,8 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'authenticating' | 'entering'>('idle');
 
-  // Redirect to set-password if accepting an invitation or recovery link
+  // Redirect to set-password if accepting an invitation or recovery link,
+  // or display pending approval notice when redirected by middleware.
   useEffect(() => {
     const hash = window.location.hash;
     if (
@@ -26,6 +27,13 @@ export default function LoginPage() {
         hash.includes('type=recovery'))
     ) {
       router.push(`/set-password${hash}`);
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pending') === '1') {
+      setError(
+        'Your account is pending administrator approval. Please wait for an admin to assign your role.'
+      );
     }
   }, [router]);
 

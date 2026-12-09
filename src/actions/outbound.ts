@@ -9,17 +9,28 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
+import { signVerificationDocUrl } from '@/lib/storage/verification-docs';
 import type { OutboundRoute, Transaction } from '@/lib/types/database';
 import { sendWeChatOutboundNotification } from '@/lib/wechat';
 import { revalidatePath } from 'next/cache';
 
 export async function reserveUnits(data: {
   serial_numbers: string[];
-  user_id: string;
+  user_id?: string;
 }): Promise<{
   reserved: string[];
   errors: { serial_number: string; error: string }[];
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    actionName: 'reserveUnits',
+    resourceTable: 'inventory_units',
+  });
+  if (!auth.ok) {
+    return { reserved: [], errors: [{ serial_number: 'AUTH', error: auth.error }] };
+  }
+
   const supabase = await createClient();
 
   const reserved: string[] = [];
@@ -79,7 +90,7 @@ export async function createOutboundTransaction(data: {
   from_location_id: string;
   to_location_id?: string;
   serial_numbers: string[];
-  user_id: string;
+  user_id?: string;
   notes?: string;
   customer_name?: string;
   sales_manager?: string;
@@ -88,6 +99,15 @@ export async function createOutboundTransaction(data: {
   donation_program?: string;
   item_prices?: { serial_number: string; sale_price: number }[];
 }): Promise<{ data: Transaction | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    locationId: data.from_location_id,
+    actionName: 'createOutboundTransaction',
+    resourceTable: 'transactions',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   if (data.serial_numbers.length === 0) {
@@ -115,7 +135,7 @@ export async function createOutboundTransaction(data: {
     route: data.route,
     from_location_id: data.from_location_id,
     to_location_id: data.to_location_id || null,
-    user_id: data.user_id,
+    user_id: auth.user.userId,
     notes: data.notes || null,
     customer_name: data.customer_name || null,
     sales_manager: data.sales_manager || null,
@@ -196,7 +216,7 @@ export async function createOutboundTransaction(data: {
     const [{ data: fromLoc }, { data: toLoc }, { data: profile }] = await Promise.all([
       supabase.from('locations').select('name').eq('id', data.from_location_id).single(),
       data.to_location_id ? supabase.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
-      supabase.from('profiles').select('full_name').eq('id', data.user_id).single(),
+      supabase.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
     ]);
 
     sendWeChatOutboundNotification({
@@ -224,7 +244,7 @@ export async function initiateOutboundTransaction(data: {
   from_location_id: string;
   to_location_id?: string;
   total_units: number;
-  user_id: string;
+  user_id?: string;
   notes?: string;
   customer_name?: string;
   sales_manager?: string;
@@ -232,6 +252,15 @@ export async function initiateOutboundTransaction(data: {
   is_donation?: boolean;
   donation_program?: string;
 }): Promise<{ data: Transaction | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    locationId: data.from_location_id,
+    actionName: 'initiateOutboundTransaction',
+    resourceTable: 'transactions',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const insertPayload: any = {
@@ -239,7 +268,7 @@ export async function initiateOutboundTransaction(data: {
     route: data.route,
     from_location_id: data.from_location_id,
     to_location_id: data.to_location_id || null,
-    user_id: data.user_id,
+    user_id: auth.user.userId,
     notes: data.notes || null,
     customer_name: data.customer_name || null,
     sales_manager: data.sales_manager || null,
@@ -288,6 +317,14 @@ export async function processOutboundBatchChunk(data: {
   serial_numbers: string[];
   item_prices?: { serial_number: string; sale_price: number }[];
 }): Promise<{ processed: number; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    actionName: 'processOutboundBatchChunk',
+    resourceTable: 'transaction_items',
+    resourceId: data.transaction_id,
+  });
+  if (!auth.ok) return { processed: 0, error: auth.error };
+
   const supabase = await createClient();
   const cleanSerials = data.serial_numbers.map((s) => s.trim()).filter(Boolean);
 
@@ -335,10 +372,20 @@ export async function finalizeOutboundTransaction(data: {
   route: OutboundRoute;
   from_location_id: string;
   to_location_id?: string;
-  user_id: string;
+  user_id?: string;
   items_count: number;
   notes?: string;
 }): Promise<{ success: boolean; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    locationId: data.from_location_id,
+    actionName: 'finalizeOutboundTransaction',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, error: auth.error };
+
   const supabase = await createClient();
 
   // 1. Calculate total order amount from all inserted items
@@ -367,7 +414,7 @@ export async function finalizeOutboundTransaction(data: {
     const [{ data: fromLoc }, { data: toLoc }, { data: profile }, { data: txn }] = await Promise.all([
       supabase.from('locations').select('name').eq('id', data.from_location_id).single(),
       data.to_location_id ? supabase.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
-      supabase.from('profiles').select('full_name').eq('id', data.user_id).single(),
+      supabase.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
       supabase.from('transactions').select('tracking_number').eq('id', data.transaction_id).single(),
     ]);
 
@@ -396,6 +443,15 @@ export async function finalizeOutboundTransaction(data: {
 export async function cancelOutbound(
   transactionId: string
 ): Promise<{ error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    actionName: 'cancelOutbound',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
+
   const supabase = await createClient();
 
   // Get all serial numbers from this transaction
@@ -429,6 +485,13 @@ export async function getOutboundTransactions(filters?: {
   verified?: boolean;
   limit?: number;
 }): Promise<{ data: Transaction[]; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getOutboundTransactions',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = await createClient();
 
   let query = supabase
@@ -463,6 +526,15 @@ export async function getFifoSerialsForQuantity(data: {
   quantity: number;
   exclude_serials?: string[];
 }): Promise<{ serial_numbers: string[]; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    locationId: data.location_id,
+    actionName: 'getFifoSerialsForQuantity',
+    resourceTable: 'inventory_units',
+    resourceId: data.sku,
+  });
+  if (!auth.ok) return { serial_numbers: [], error: auth.error };
+
   const supabase = await createClient();
 
   const excludeSet = new Set((data.exclude_serials || []).filter(Boolean));
@@ -485,8 +557,12 @@ export async function getFifoSerialsForQuantity(data: {
       .range(from, from + pageSize - 1);
 
     if (excludeSet.size > 0 && excludeSet.size <= 30) {
-      const cleanExcludes = Array.from(excludeSet);
-      query = query.not('serial_number', 'in', `(${cleanExcludes.map((s) => `"${s}"`).join(',')})`);
+      const cleanExcludes = Array.from(excludeSet)
+        .map((s) => s.replace(/["\\,()]/g, ''))
+        .filter(Boolean);
+      if (cleanExcludes.length > 0) {
+        query = query.not('serial_number', 'in', `(${cleanExcludes.map((s) => `"${s}"`).join(',')})`);
+      }
     }
 
     const { data: units, error } = await query;
@@ -531,17 +607,15 @@ export async function getFifoSerialsForQuantity(data: {
 
 // ── Delete outbound dispatch (revert units status and remove transaction) ────
 export async function deleteOutboundTransaction(transactionId: string): Promise<{ error: string | null }> {
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-  if (user) {
-    const { data: profile } = await authClient
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot cancel or delete outbound dispatches.' };
-    }
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'deleteOutboundTransaction',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { error: auth.error };
   }
 
   let supabase: any;
@@ -618,17 +692,15 @@ export async function deleteOutboundTransaction(transactionId: string): Promise<
 
 // ── Mark branch transfer as Stock Delivered (TB: IN_TRANSIT → IN_BRANCH) ────
 export async function markTransferDelivered(transactionId: string): Promise<{ error: string | null }> {
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-  if (user) {
-    const { data: profile } = await authClient
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot update transfer status.' };
-    }
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR'],
+    actionName: 'markTransferDelivered',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { error: auth.error };
   }
 
   let supabase: any;
@@ -647,6 +719,13 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
 
   if (txnError || !txn) {
     return { error: txnError?.message || 'Outbound transaction not found.' };
+  }
+
+  if (
+    (auth.user.role === 'SCR' || auth.user.role === 'BRANCH_STAFF') &&
+    (!auth.user.locationId || txn.to_location_id !== auth.user.locationId)
+  ) {
+    return { error: 'Forbidden: you can only mark transfers destined for your assigned branch as delivered.' };
   }
 
   if (txn.verified) {
@@ -759,6 +838,14 @@ export interface OutboundDetailData {
 export async function getOutboundDetail(
   transactionId: string
 ): Promise<{ data: OutboundDetailData | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'getOutboundDetail',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   try {
     let supabase: any;
     try {
@@ -810,6 +897,14 @@ export async function getOutboundDetail(
       return { data: null, error: txnError?.message || 'Transaction not found' };
     }
 
+    if (
+      auth.user.role === 'SCR' &&
+      (!auth.user.locationId ||
+        (txn.to_location_id !== auth.user.locationId && txn.from_location_id !== auth.user.locationId))
+    ) {
+      return { data: null, error: 'Forbidden: you can only inspect transactions for your assigned branch.' };
+    }
+
     const items: OutboundDetailItem[] = (txn.transaction_items || []).map((ti: any) => {
       const invUnit = ti.inventory_units;
       const prod = invUnit?.products;
@@ -823,12 +918,14 @@ export async function getOutboundDetail(
       };
     });
 
-    const verificationDocs = (txn.verification_documents || []).map((vd: any) => ({
-      id: vd.id,
-      document_type: vd.document_type,
-      storage_url: vd.storage_url,
-      uploaded_at: vd.uploaded_at,
-    }));
+    const verificationDocs = await Promise.all(
+      (txn.verification_documents || []).map(async (vd: any) => ({
+        id: vd.id,
+        document_type: vd.document_type,
+        storage_url: await signVerificationDocUrl(vd.storage_url),
+        uploaded_at: vd.uploaded_at,
+      }))
+    );
 
     const detailData: OutboundDetailData = {
       id: txn.id,

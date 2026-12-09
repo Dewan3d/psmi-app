@@ -5,22 +5,26 @@
 // ============================================================
 // Handles upload of verification documents (waybill, payment
 // receipt, payment screenshot) and the verification gate.
+// All endpoints enforce requireAccess() and strict file validation.
 // ============================================================
 
-import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
+import {
+  VERIFICATION_BUCKET,
+  validateVerificationFile,
+  extractVerificationStoragePath,
+  signVerificationDocUrl,
+} from '@/lib/storage/verification-docs';
 import { VerificationDocument } from '@/lib/types/database';
 
-/** Safely get a Supabase client — prefer admin (service role), fall back to user session */
-async function getSupabaseClient() {
-  try {
-    return createAdminClient();
-  } catch {
-    return await createClient();
-  }
-}
-
 export type DocumentType = 'WAYBILL' | 'PAYMENT_RECEIPT' | 'PAYMENT_SCREENSHOT';
+
+const VALID_DOC_TYPES = new Set<DocumentType>([
+  'WAYBILL',
+  'PAYMENT_RECEIPT',
+  'PAYMENT_SCREENSHOT',
+]);
 
 const REQUIRED_DOCS: DocumentType[] = [
   'WAYBILL',
@@ -56,29 +60,51 @@ export async function uploadMultipleVerificationDocs(payload: FormData | {
   let files: File[];
 
   if (payload instanceof FormData) {
-    transactionId = payload.get('transaction_id') as string;
-    documentType = payload.get('document_type') as DocumentType;
+    transactionId = String(payload.get('transaction_id') || '').trim();
+    documentType = String(payload.get('document_type') || '').trim() as DocumentType;
     files = payload.getAll('files') as File[];
   } else {
-    transactionId = payload.transaction_id;
+    transactionId = String(payload.transaction_id || '').trim();
     documentType = payload.document_type;
     files = payload.files || [];
   }
 
-  if (!transactionId || !documentType || !files || files.length === 0) {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF'],
+    actionName: 'uploadMultipleVerificationDocs',
+    resourceTable: 'verification_documents',
+    resourceId: transactionId || 'unknown',
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { data: [], errors: [auth.error] };
+  }
+
+  if (!transactionId || !VALID_DOC_TYPES.has(documentType) || !files || files.length === 0) {
     return { data: [], errors: ['No files or invalid parameters received for upload.'] };
   }
 
-  const supabase = await getSupabaseClient();
+  const supabase = createAdminClient();
   const uploadedDocs: VerificationDocument[] = [];
   const errors: string[] = [];
 
   for (const file of files) {
     try {
-      // Sanitize filename and create unique storage path
+      const check = validateVerificationFile({
+        name: file?.name,
+        type: file?.type,
+        size: file?.size,
+      });
+      if (!check.ok) {
+        errors.push(check.error);
+        continue;
+      }
+
+      // Sanitize filename and create unique storage path scoped to transaction
       const originalName = file.name || 'document';
       const sanitizedName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const filePath = `${transactionId}/${documentType}-${Date.now()}-${sanitizedName}`;
+      const safeTxnId = transactionId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const filePath = `${safeTxnId}/${documentType}-${Date.now()}-${sanitizedName}`;
 
       let fileBuffer: Buffer;
       if (typeof file.arrayBuffer === 'function') {
@@ -88,10 +114,15 @@ export async function uploadMultipleVerificationDocs(payload: FormData | {
         fileBuffer = Buffer.from(file as any);
       }
 
+      if (fileBuffer.byteLength > 10 * 1024 * 1024) {
+        errors.push(`${originalName} exceeds the 10 MB upload limit.`);
+        continue;
+      }
+
       const { error: uploadError } = await supabase.storage
-        .from('verification-docs')
+        .from(VERIFICATION_BUCKET)
         .upload(filePath, fileBuffer, {
-          contentType: file.type || 'application/octet-stream',
+          contentType: check.contentType,
           upsert: true,
         });
 
@@ -100,18 +131,13 @@ export async function uploadMultipleVerificationDocs(payload: FormData | {
         continue;
       }
 
-      // Get the public URL
-      const {
-        data: { publicUrl },
-      } = supabase.storage.from('verification-docs').getPublicUrl(filePath);
-
-      // Save the document reference in DB
+      // Store canonical path/URL and immediately sign for UI display
       const { data: doc, error: insertError } = await supabase
         .from('verification_documents')
         .insert({
           transaction_id: transactionId,
           document_type: documentType,
-          storage_url: publicUrl,
+          storage_url: filePath,
         })
         .select()
         .single();
@@ -119,7 +145,8 @@ export async function uploadMultipleVerificationDocs(payload: FormData | {
       if (insertError) {
         errors.push(`Failed to save record for ${originalName}: ${insertError.message}`);
       } else if (doc) {
-        uploadedDocs.push(doc);
+        const signedUrl = await signVerificationDocUrl(doc.storage_url);
+        uploadedDocs.push({ ...doc, storage_url: signedUrl });
       }
     } catch (err: any) {
       errors.push(`Failed processing ${(file && file.name) || 'file'}: ${err.message}`);
@@ -131,21 +158,34 @@ export async function uploadMultipleVerificationDocs(payload: FormData | {
 
 export async function deleteVerificationDoc(
   docId: string,
-  storageUrl: string
+  storageUrl?: string
 ): Promise<{ error: string | null }> {
-  const supabase = await getSupabaseClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'deleteVerificationDoc',
+    resourceTable: 'verification_documents',
+    resourceId: docId,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
 
-  // Try extracting the relative path in the storage bucket
-  try {
-    const url = new URL(storageUrl);
-    const bucketPrefix = '/storage/v1/object/public/verification-docs/';
-    const pathIndex = url.pathname.indexOf(bucketPrefix);
-    if (pathIndex !== -1) {
-      const storagePath = decodeURIComponent(url.pathname.substring(pathIndex + bucketPrefix.length));
-      await supabase.storage.from('verification-docs').remove([storagePath]);
+  const supabase = createAdminClient();
+
+  // Look up authoritative storage_url from DB rather than trusting client-supplied URL
+  const { data: existingDoc } = await supabase
+    .from('verification_documents')
+    .select('id, storage_url')
+    .eq('id', docId)
+    .maybeSingle();
+
+  const targetUrl = existingDoc?.storage_url || storageUrl || '';
+  const storagePath = extractVerificationStoragePath(targetUrl);
+  if (storagePath) {
+    try {
+      await supabase.storage.from(VERIFICATION_BUCKET).remove([storagePath]);
+    } catch (e) {
+      console.error('Failed to remove storage file:', e);
     }
-  } catch (e) {
-    console.error('Failed to parse storage URL for deletion:', e);
   }
 
   const { error: deleteError } = await supabase
@@ -167,7 +207,17 @@ export async function checkVerificationComplete(
   uploaded: DocumentType[];
   missing: DocumentType[];
 }> {
-  const supabase = await getSupabaseClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'checkVerificationComplete',
+    resourceTable: 'verification_documents',
+    resourceId: transactionId,
+  });
+  if (!auth.ok) {
+    return { complete: false, uploaded: [], missing: REQUIRED_DOCS };
+  }
+
+  const supabase = createAdminClient();
 
   const { data: docs } = await supabase
     .from('verification_documents')
@@ -189,7 +239,15 @@ export async function checkVerificationComplete(
 export async function getVerificationDocs(
   transactionId: string
 ): Promise<{ data: VerificationDocument[]; error: string | null }> {
-  const supabase = await getSupabaseClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getVerificationDocs',
+    resourceTable: 'verification_documents',
+    resourceId: transactionId,
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
+  const supabase = createAdminClient();
 
   const { data, error } = await supabase
     .from('verification_documents')
@@ -201,14 +259,30 @@ export async function getVerificationDocs(
     return { data: [], error: error.message };
   }
 
-  return { data: data || [], error: null };
+  const signedDocs = await Promise.all(
+    (data || []).map(async (doc) => ({
+      ...doc,
+      storage_url: await signVerificationDocUrl(doc.storage_url),
+    }))
+  );
+
+  return { data: signedDocs, error: null };
 }
 
 export async function markTransactionVerified(data: {
   transaction_id: string;
-  user_id: string;
+  user_id?: string;
 }): Promise<{ error: string | null }> {
-  const supabase = await getSupabaseClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'markTransactionVerified',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
+
+  const supabase = createAdminClient();
 
   // Check verification completeness
   const { complete, missing } = await checkVerificationComplete(

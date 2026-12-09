@@ -66,11 +66,15 @@ export async function getSystemNotifications(): Promise<{
 
     const { data: profile } = await supabase
       .from('profiles')
-      .select('role, location_id, locations(name)')
+      .select('role, location_id, is_approved, locations(name)')
       .eq('id', user.id)
       .maybeSingle();
 
-    const role = String(profile?.role || 'VIEWER').toUpperCase();
+    if (!profile || profile.is_approved === false) {
+      return { data: [], lowStock: [], error: null };
+    }
+
+    const role = String(profile.role || 'VIEWER').toUpperCase();
     const locationId: string | null = profile?.location_id || null;
     const locationName: string = String(
       (profile?.locations as { name?: string } | null)?.name || ''

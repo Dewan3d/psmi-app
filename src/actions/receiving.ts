@@ -7,6 +7,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 
 export async function confirmReceival(data: {
   transaction_id: string;
@@ -17,6 +18,17 @@ export async function confirmReceival(data: {
   unexpected: string[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR'],
+    actionName: 'confirmReceival',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { matched: [], missing: [], unexpected: [], error: auth.error };
+  }
+
   const supabase = await createClient();
 
   // Get all serial numbers expected from this transaction
@@ -106,6 +118,14 @@ export async function getPendingTransfers(
   }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR', 'VIEWER'],
+    locationId,
+    actionName: 'getPendingTransfers',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = await createClient();
 
   const { data, error } = await supabase

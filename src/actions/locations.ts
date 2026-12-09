@@ -49,6 +49,15 @@ export async function updateLocation(
     address?: string;
   }
 ): Promise<{ data: Location | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'updateLocation',
+    resourceTable: 'locations',
+    resourceId: id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const { data: location, error } = await supabase
@@ -74,6 +83,13 @@ export async function listLocations(): Promise<{
   error: string | null;
 }> {
   try {
+    const auth = await requireAccess({
+      roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+      actionName: 'listLocations',
+      resourceTable: 'locations',
+    });
+    if (!auth.ok) return { data: [], error: auth.error };
+
     const supabase = await createClient();
 
     const { data, error } = await supabase

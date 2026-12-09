@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 import { InventoryUnit, StockSummary, UnitStatus, ProductCategory } from '@/lib/types/database';
 
 export async function addUnit(data: {
@@ -12,6 +13,14 @@ export async function addUnit(data: {
   sku: string;
   location_id: string;
 }): Promise<{ data: InventoryUnit | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'addUnit',
+    resourceTable: 'inventory_units',
+    resourceId: data.serial_number,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const { data: unit, error } = await supabase
@@ -52,6 +61,16 @@ export async function addUnitsBulk(data: {
   inserted: number;
   errors: { serial_number: string; error: string }[];
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'addUnitsBulk',
+    resourceTable: 'inventory_units',
+    resourceId: data.sku,
+  });
+  if (!auth.ok) {
+    return { inserted: 0, errors: [{ serial_number: 'AUTH', error: auth.error }] };
+  }
+
   const supabase = await createClient();
 
   const rows = data.serial_numbers.map((sn) => ({

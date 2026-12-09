@@ -20,7 +20,7 @@ export async function createInboundTransaction(data: {
   location_id: string;
   serial_numbers: string[];
   sku: string;
-  user_id: string;
+  user_id?: string;
   notes?: string;
   purchase_price?: number;
 }): Promise<{ data: Transaction | null; error: string | null }> {
@@ -70,7 +70,7 @@ export async function createInboundTransaction(data: {
     .insert({
       type: 'INBOUND',
       to_location_id: data.location_id,
-      user_id: data.user_id,
+      user_id: auth.user.userId,
       notes: data.notes || null,
     })
     .select()
@@ -126,10 +126,19 @@ export async function createInboundByQuantity(data: {
   location_id: string;
   sku: string;
   quantity: number;
-  user_id: string;
+  user_id?: string;
   notes?: string;
   purchase_price?: number;
 }): Promise<{ data: Transaction | null; pending_count: number; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'createInboundByQuantity',
+    resourceTable: 'transactions',
+    resourceId: data.sku,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, pending_count: 0, error: auth.error };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
@@ -187,7 +196,7 @@ export async function createInboundByQuantity(data: {
     .insert({
       type: 'INBOUND',
       to_location_id: data.location_id,
-      user_id: data.user_id,
+      user_id: auth.user.userId,
       notes: finalNotes,
     })
     .select()
@@ -251,10 +260,19 @@ export async function createInboundByModelGroup(data: {
   location_id: string;
   model_group: string;
   quantity: number;
-  user_id: string;
+  user_id?: string;
   notes?: string;
   purchase_price?: number;
 }): Promise<{ data: Transaction | null; pending_count: number; default_sku: string | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'createInboundByModelGroup',
+    resourceTable: 'transactions',
+    resourceId: data.model_group,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { data: null, pending_count: 0, default_sku: null, error: auth.error };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
@@ -309,7 +327,7 @@ export async function createInboundByModelGroup(data: {
     .insert({
       type: 'INBOUND',
       to_location_id: data.location_id,
-      user_id: data.user_id,
+      user_id: auth.user.userId,
       notes: finalNotes,
     })
     .select()
@@ -374,6 +392,14 @@ export async function assignSerialNumber(data: {
   transaction_id: string;
   sku_override?: string;
 }): Promise<{ error: string | null; pending_remaining?: number }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'assignSerialNumber',
+    resourceTable: 'inventory_units',
+    resourceId: data.transaction_id,
+  });
+  if (!auth.ok) return { error: auth.error };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
@@ -538,6 +564,15 @@ export async function bulkAssignSerials(data: {
   pending_remaining?: number;
   errors: { serial: string; error: string }[];
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'bulkAssignSerials',
+    resourceTable: 'inventory_units',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { assigned: 0, errors: [{ serial: 'AUTH', error: auth.error }] };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
@@ -641,6 +676,14 @@ export async function getInboundTransaction(transactionId: string): Promise<{
   } | null;
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getInboundTransaction',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = (await createClient()) as any;
 
   const { data, error } = await supabase
@@ -723,6 +766,13 @@ export async function listInboundTransactions(limit?: number): Promise<{
   }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'listInboundTransactions',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = (await createClient()) as any;
 
   // Query inbound shipments overview ordered by creation time
@@ -844,17 +894,15 @@ export async function deleteInboundTransaction(transactionId: string): Promise<{
   blockedReason?: 'SERIALS_UPLOADED' | 'OUTBOUND_DISPATCHED' | 'GENERAL';
   deletedCount?: number;
 }> {
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-  if (user) {
-    const { data: profile } = await authClient
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot delete inbound receipts.' };
-    }
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'deleteInboundTransaction',
+    resourceTable: 'transactions',
+    resourceId: transactionId,
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { error: auth.error };
   }
 
   let supabase: any;

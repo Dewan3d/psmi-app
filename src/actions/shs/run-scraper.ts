@@ -8,6 +8,7 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import type {
   BranchCustodyInspectorData,
@@ -96,6 +97,14 @@ function isAccessorySku(sku: string, knownPartSkus?: Set<string>): boolean {
 }
 
 export async function stopScraperAction(): Promise<{ success: boolean; message: string }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'stopScraperAction',
+    resourceTable: 'shs_transfers',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, message: auth.error };
+
   try {
     fs.writeFileSync(STOP_SIGNAL_FILE, 'STOP');
 
@@ -128,6 +137,23 @@ export async function stopScraperAction(): Promise<{ success: boolean; message: 
 }
 
 export async function getScraperStatusAction(): Promise<ScraperStatus> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'getScraperStatusAction',
+    resourceTable: 'shs_transfers',
+  });
+  if (!auth.ok) {
+    return {
+      isRunning: false,
+      stage: 'ERROR',
+      progress: 0,
+      total: 0,
+      percent: 0,
+      message: auth.error,
+      error: auth.error,
+    };
+  }
+
   try {
     if (!fs.existsSync(STATUS_FILE)) {
       return {
@@ -179,6 +205,14 @@ export async function syncScrapedCacheToSnapshotsAction(): Promise<{
   success: boolean;
   cachedOrders: number;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'syncScrapedCacheToSnapshotsAction',
+    resourceTable: 'shs_snapshots',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, cachedOrders: 0 };
+
   try {
     if (!fs.existsSync(CACHE_FILE)) {
       return { success: false, cachedOrders: 0 };
@@ -1096,6 +1130,14 @@ export async function startBackgroundScraperAction(): Promise<{
   success: boolean;
   message: string;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'startBackgroundScraperAction',
+    resourceTable: 'shs_transfers',
+    logSuccess: true,
+  });
+  if (!auth.ok) return { success: false, message: auth.error };
+
   try {
     const admin = createAdminClient();
 

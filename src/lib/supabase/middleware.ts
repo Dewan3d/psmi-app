@@ -68,7 +68,7 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // If user is on an auth page but already authenticated, redirect appropriately
+  // If user is on an auth page but already authenticated, verify approval before redirecting
   if (
     isAuthenticated &&
     (request.nextUrl.pathname.startsWith('/login') ||
@@ -76,33 +76,48 @@ export async function updateSession(request: NextRequest) {
   ) {
     const { data: profile } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, is_approved')
       .eq('id', user.id)
       .maybeSingle();
+
+    if (profile?.is_approved === false) {
+      await supabase.auth.signOut();
+      return supabaseResponse;
+    }
 
     const url = request.nextUrl.clone();
     url.pathname = profile?.role === 'SCR' ? '/shs/records' : '/';
     return NextResponse.redirect(url);
   }
 
-  // Enforce route-level RBAC for SCR, Viewer, and other non-Admin roles
-  // Optimization: Skip redundant `profiles` DB query on:
-  //   1. Non-GET requests (Server Action POSTs enforce requireAccess() / getScrAssignedBranch() themselves)
-  //   2. Routes universally allowed for all authenticated roles (ADMIN, SCR, VIEWER, etc.)
+  // Enforce approval status and route-level RBAC for all authenticated GET requests
+  // (Server Action POSTs enforce requireAccess() independently on the server)
   if (isAuthenticated && !isAuthPage && request.method === 'GET') {
     const pathname = request.nextUrl.pathname;
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, is_approved, location_id, locations(name)')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profile?.is_approved === false) {
+      await supabase.auth.signOut();
+      const url = request.nextUrl.clone();
+      url.pathname = '/login';
+      url.searchParams.set('pending', '1');
+      const redirectResponse = NextResponse.redirect(url);
+      supabaseResponse.cookies.getAll().forEach((cookie) => {
+        redirectResponse.cookies.set(cookie);
+      });
+      return redirectResponse;
+    }
+
     const isUniversallyAllowedRoute =
       pathname === '/shs/records' ||
       pathname.startsWith('/shs/wallets') ||
       pathname.startsWith('/scan/history');
 
     if (!isUniversallyAllowedRoute) {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('role, location_id, locations(name)')
-        .eq('id', user.id)
-        .maybeSingle();
-
       const userRole = String(profile?.role || '').toUpperCase();
 
       if (userRole === 'SCR') {

@@ -9,7 +9,16 @@
 
 import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 import { LocationStock, LowStockAlert, ProductCategory, StockSummary, UnitStatus } from '@/lib/types/database';
+
+const requireDashboardAccess = cache(async () =>
+  requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'dashboardRead',
+    resourceTable: 'inventory_units',
+  })
+);
 
 // Request-scoped deduplication so the 6 parallel Home Dashboard actions share
 // a single fetch of `products` and `inventory_stock_summary` per render!
@@ -33,6 +42,9 @@ export async function getInventoryByLocation(): Promise<{
   data: LocationStock[];
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = (await createClient()) as any;
 
   const [locRes, summaryRes] = await Promise.all([
@@ -99,6 +111,14 @@ export async function getSalesSummary(filters?: {
   };
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) {
+    return {
+      data: { total_sold: 0, by_route: [], by_month: [] },
+      error: auth.error,
+    };
+  }
+
   const supabase = (await createClient()) as any;
 
   let query = supabase
@@ -160,6 +180,9 @@ export async function getLowStockAlerts(): Promise<{
   data: LowStockAlert[];
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const [prodRes, summaryRes] = await Promise.all([
     getRequestProducts(),
     getRequestStockSummary(),
@@ -222,6 +245,9 @@ export async function getRecentActivity(
   }[];
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = (await createClient()) as any;
 
   const { data, error } = await supabase
@@ -278,6 +304,14 @@ export async function getStockByCategory(): Promise<{
   };
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) {
+    return {
+      data: { totals: {} as any, by_category: [], by_model: [] },
+      error: auth.error,
+    };
+  }
+
   const [prodRes, summaryRes] = await Promise.all([
     getRequestProducts(),
     getRequestStockSummary(),
@@ -410,6 +444,9 @@ export async function getMainWarehouseStockByModel(): Promise<{
   data: MainWarehouseModelStock[];
   error: string | null;
 }> {
+  const auth = await requireDashboardAccess();
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const [prodRes, summaryRes] = await Promise.all([
     getRequestProducts(),
     getRequestStockSummary(),

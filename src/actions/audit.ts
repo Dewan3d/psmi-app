@@ -8,6 +8,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 
 export async function generateCycleCountSample(data: {
   location_id: string;
@@ -16,6 +17,14 @@ export async function generateCycleCountSample(data: {
   data: { serial_number: string; sku: string; status: string }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR'],
+    locationId: data.location_id,
+    actionName: 'generateCycleCountSample',
+    resourceTable: 'inventory_units',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = await createClient();
 
   // Get all units expected at this location (not SOLD or DAMAGED)
@@ -45,7 +54,7 @@ export async function submitCycleCountResults(data: {
   location_id: string;
   found_serials: string[];
   not_found_serials: string[];
-  user_id: string;
+  user_id?: string;
 }): Promise<{
   report: {
     total_expected: number;
@@ -55,13 +64,27 @@ export async function submitCycleCountResults(data: {
   };
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR'],
+    locationId: data.location_id,
+    actionName: 'submitCycleCountResults',
+    resourceTable: 'transactions',
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return {
+      report: { total_expected: 0, found: 0, not_found: 0, accuracy_pct: 0 },
+      error: auth.error,
+    };
+  }
+
   const supabase = await createClient();
 
   const total = data.found_serials.length + data.not_found_serials.length;
   const accuracy =
     total > 0 ? Math.round((data.found_serials.length / total) * 100) : 0;
 
-  // Log the cycle count as a special transaction
+  // Log the cycle count as a special transaction (always attribute to verified session actor)
   const cycleCountNotes = JSON.stringify({
     cycle_count: true,
     found: data.found_serials.length,
@@ -72,7 +95,7 @@ export async function submitCycleCountResults(data: {
   const { error: txnError } = await (supabase.from('transactions') as any).insert({
     type: 'INBOUND',
     to_location_id: data.location_id,
-    user_id: data.user_id,
+    user_id: auth.user.userId,
     notes: cycleCountNotes,
   });
 
@@ -103,6 +126,14 @@ export async function getCycleCountReport(data: {
   }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'SCR', 'VIEWER'],
+    locationId: data.location_id,
+    actionName: 'getCycleCountReport',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = await createClient();
 
   const { data: transactions, error } = await (supabase

@@ -22,6 +22,15 @@ export async function listUsers(): Promise<{
   error: string | null;
 }> {
   try {
+    const auth = await requireAccess({
+      roles: ['ADMIN'],
+      actionName: 'listUsers',
+      resourceTable: 'profiles',
+    });
+    if (!auth.ok) {
+      return { data: [], active: [], pending: [], error: auth.error };
+    }
+
     const supabase = await createClient();
     const adminSupabase = createAdminClient();
 
@@ -129,9 +138,10 @@ export async function registerUser(data: {
     if (createError) {
       const msg = createError.message;
       if (msg.includes('already registered') || msg.includes('already exists')) {
-        return { error: 'An account with this email already exists.' };
+        // Generic response prevents email enumeration while preserving smooth UX
+        return { success: true, error: null };
       }
-      return { error: msg || 'Failed to create account.' };
+      return { error: 'Unable to complete registration. Please try again or contact an administrator.' };
     }
 
     const userId = userData.user?.id;

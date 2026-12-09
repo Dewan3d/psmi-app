@@ -74,6 +74,14 @@ export async function updateProduct(
     retail_price?: number | null;
   }
 ): Promise<{ data: Product | null; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'updateProduct',
+    resourceTable: 'products',
+    resourceId: sku,
+  });
+  if (!auth.ok) return { data: null, error: auth.error };
+
   const supabase = await createClient();
 
   const updateData: Record<string, any> = {};
@@ -105,6 +113,15 @@ export async function updateProduct(
 export async function deleteProduct(
   sku: string
 ): Promise<{ error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'deleteProduct',
+    resourceTable: 'products',
+    resourceId: sku,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
+
   const supabase = await createClient();
 
   // Check if there are inventory units using this SKU
@@ -209,6 +226,16 @@ export async function bulkUpdatePrices(
   skipped: { sku: string; reason: string }[];
   errors: string[];
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'bulkUpdatePrices',
+    resourceTable: 'products',
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { updated: 0, skipped: [], errors: [auth.error] };
+  }
+
   const supabase = await createClient();
 
   const skipped: { sku: string; reason: string }[] = [];

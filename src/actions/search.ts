@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/auth/require-access';
 
 export type GlobalSearchResultItem = {
   id: string;
@@ -58,6 +59,21 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
     return emptyResponse;
   }
 
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'performGlobalSearch',
+    resourceTable: 'inventory_units',
+  });
+  if (!auth.ok) {
+    return emptyResponse;
+  }
+
+  // Strip PostgREST filter syntax characters to prevent .or() predicate injection
+  const safeQuery = query.replace(/[,%()\\]/g, '').trim();
+  if (safeQuery.length < 2) {
+    return emptyResponse;
+  }
+
   const supabase = (await createClient()) as any;
 
   try {
@@ -65,14 +81,14 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
     const productsPromise = supabase
       .from('products')
       .select('sku, model_name, category_badge, cost_price, retail_price')
-      .or(`sku.ilike.%${query}%,model_name.ilike.%${query}%`)
+      .or(`sku.ilike.%${safeQuery}%,model_name.ilike.%${safeQuery}%`)
       .limit(6);
 
     // 2. Search Serial Numbers
     const serialsPromise = supabase
       .from('inventory_units')
       .select('serial_number, sku, status, locations(name), products(model_name)')
-      .ilike('serial_number', `%${query}%`)
+      .ilike('serial_number', `%${safeQuery}%`)
       .limit(6);
 
     // 3. Search Transactions (Inbound, Outbound, Sales)
@@ -83,7 +99,7 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
           .select(
             'id, tracking_number, type, route, verified, created_at, notes, customer_name, locations!to_location_id(name)'
           )
-          .or(`tracking_number.ilike.%${query}%,notes.ilike.%${query}%,customer_name.ilike.%${query}%`)
+          .or(`tracking_number.ilike.%${safeQuery}%,notes.ilike.%${safeQuery}%,customer_name.ilike.%${safeQuery}%`)
           .order('created_at', { ascending: false })
           .limit(8);
 
@@ -92,7 +108,7 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
         const { data: fallbackData } = await supabase
           .from('transactions')
           .select('id, tracking_number, type, route, created_at, notes, locations!to_location_id(name)')
-          .or(`tracking_number.ilike.%${query}%,notes.ilike.%${query}%`)
+          .or(`tracking_number.ilike.%${safeQuery}%,notes.ilike.%${safeQuery}%`)
           .order('created_at', { ascending: false })
           .limit(8);
 

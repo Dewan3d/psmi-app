@@ -19,11 +19,30 @@ export async function signIn(formData: FormData): Promise<{ success?: boolean; e
     return { error: 'Invalid email or password. Please try again.' };
   }
 
-  // Gatekeeper check: is user approved by admin?
+  // Authoritative gatekeeper check against public.profiles.is_approved (not client-editable user_metadata)
   const user = data.user;
+  let profileIsApproved: boolean | null = null;
+  try {
+    const admin = createAdminClient();
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('is_approved')
+      .eq('id', user.id)
+      .maybeSingle();
+    profileIsApproved = profile?.is_approved ?? null;
+  } catch {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('is_approved')
+      .eq('id', user.id)
+      .maybeSingle();
+    profileIsApproved = profile?.is_approved ?? null;
+  }
+
   const isExplicitlyPending =
-    user.user_metadata?.is_approved === false ||
-    user.app_metadata?.is_approved === false;
+    profileIsApproved === false ||
+    (profileIsApproved === null &&
+      (user.app_metadata?.is_approved === false || user.user_metadata?.is_approved === false));
 
   if (isExplicitlyPending) {
     await supabase.auth.signOut();

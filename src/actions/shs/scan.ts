@@ -9,7 +9,7 @@ import { revalidatePath } from 'next/cache';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess, logAuditEvent } from '@/lib/auth/require-access';
 import { isPaygoBarcode } from '@/lib/shs/barcode-classifier';
-import { recordBranchScanWalletEvent } from '@/actions/shs/staff-wallets';
+import { recordBranchScanWalletEvent } from '@/lib/shs/wallet-events';
 import { clearLiveLedgerSnapshotCache } from '@/lib/shs/live-ledger-engine';
 import type { ReturnReason, UnitStatus } from '@/lib/types/database';
 

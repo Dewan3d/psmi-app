@@ -9,8 +9,19 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { requireAccess } from '@/lib/auth/require-access';
 import { SaleRecord } from '@/lib/types/database';
 import { revalidatePath } from 'next/cache';
+
+function sanitizeSearchTerm(raw?: string): string {
+  return (raw || '').trim().replace(/[,%()\\]/g, '');
+}
+
+function sanitizeIsoDate(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return /^\d{4}-\d{2}-\d{2}(T[\d:.+-Z]+)?$/i.test(trimmed) ? trimmed : undefined;
+}
 
 // ── Fetch sales transactions with full details ────────────────
 export async function getSales(filters?: {
@@ -26,17 +37,26 @@ export async function getSales(filters?: {
   total: number;
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getSales',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], total: 0, error: auth.error };
+
   const supabase = await createClient();
+  const safeFromDate = sanitizeIsoDate(filters?.from_date);
+  const safeToDate = sanitizeIsoDate(filters?.to_date);
+  const safeSearch = sanitizeSearchTerm(filters?.search);
 
   // 1. Fetch outbound transactions (B2B + B2C only)
   // Check if search query matches any serial numbers in transaction_items
   let matchedSerialTxnIds: string[] = [];
-  if (filters?.search) {
-    const cleanSearch = filters.search.trim();
+  if (safeSearch) {
     const { data: matchedSn } = await supabase
       .from('transaction_items')
       .select('transaction_id')
-      .ilike('serial_number', `%${cleanSearch}%`)
+      .ilike('serial_number', `%${safeSearch}%`)
       .limit(100);
     matchedSerialTxnIds = Array.from(new Set((matchedSn || []).map((m: any) => m.transaction_id).filter(Boolean)));
   }
@@ -53,22 +73,21 @@ export async function getSales(filters?: {
 
     if (useSoldAt) {
       q = q.order('sold_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false });
-      if (filters?.from_date && filters?.to_date) {
-        q = q.or(`and(sold_at.gte.${filters.from_date},sold_at.lte.${filters.to_date}),and(sold_at.is.null,created_at.gte.${filters.from_date},created_at.lte.${filters.to_date})`);
-      } else if (filters?.from_date) {
-        q = q.or(`sold_at.gte.${filters.from_date},and(sold_at.is.null,created_at.gte.${filters.from_date})`);
-      } else if (filters?.to_date) {
-        q = q.or(`sold_at.lte.${filters.to_date},and(sold_at.is.null,created_at.lte.${filters.to_date})`);
+      if (safeFromDate && safeToDate) {
+        q = q.or(`and(sold_at.gte.${safeFromDate},sold_at.lte.${safeToDate}),and(sold_at.is.null,created_at.gte.${safeFromDate},created_at.lte.${safeToDate})`);
+      } else if (safeFromDate) {
+        q = q.or(`sold_at.gte.${safeFromDate},and(sold_at.is.null,created_at.gte.${safeFromDate})`);
+      } else if (safeToDate) {
+        q = q.or(`sold_at.lte.${safeToDate},and(sold_at.is.null,created_at.lte.${safeToDate})`);
       }
     } else {
       q = q.order('created_at', { ascending: false });
-      if (filters?.from_date) q = q.gte('created_at', filters.from_date);
-      if (filters?.to_date) q = q.lte('created_at', filters.to_date);
+      if (safeFromDate) q = q.gte('created_at', safeFromDate);
+      if (safeToDate) q = q.lte('created_at', safeToDate);
     }
 
-    if (filters?.search) {
-      const cleanSearch = filters.search.trim();
-      let searchClauses = `customer_name.ilike.%${cleanSearch}%,tracking_number.ilike.%${cleanSearch}%,sales_manager.ilike.%${cleanSearch}%`;
+    if (safeSearch) {
+      let searchClauses = `customer_name.ilike.%${safeSearch}%,tracking_number.ilike.%${safeSearch}%,sales_manager.ilike.%${safeSearch}%`;
       if (matchedSerialTxnIds.length > 0) {
         searchClauses += `,id.in.(${matchedSerialTxnIds.join(',')})`;
       }
@@ -228,7 +247,30 @@ export async function getSalesSummaryStats(filters?: {
   };
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getSalesSummaryStats',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) {
+    return {
+      data: {
+        total_revenue: 0,
+        total_cost: 0,
+        gross_profit: 0,
+        profit_margin: 0,
+        units_sold: 0,
+        transaction_count: 0,
+        cash_collected: 0,
+        balance_due: 0,
+      },
+      error: auth.error,
+    };
+  }
+
   const supabase = await createClient();
+  const safeFromDate = sanitizeIsoDate(filters?.from_date);
+  const safeToDate = sanitizeIsoDate(filters?.to_date);
 
   // Get matching transactions with financial details
   let query = supabase
@@ -239,12 +281,12 @@ export async function getSalesSummaryStats(filters?: {
     .in('route', filters?.route ? [filters.route] : ['B2B', 'B2C'])
     .or('is_donation.is.null,is_donation.eq.false');
 
-  if (filters?.from_date && filters?.to_date) {
-    query = query.or(`and(sold_at.gte.${filters.from_date},sold_at.lte.${filters.to_date}),and(sold_at.is.null,created_at.gte.${filters.from_date},created_at.lte.${filters.to_date})`);
-  } else if (filters?.from_date) {
-    query = query.or(`sold_at.gte.${filters.from_date},and(sold_at.is.null,created_at.gte.${filters.from_date})`);
-  } else if (filters?.to_date) {
-    query = query.or(`sold_at.lte.${filters.to_date},and(sold_at.is.null,created_at.lte.${filters.to_date})`);
+  if (safeFromDate && safeToDate) {
+    query = query.or(`and(sold_at.gte.${safeFromDate},sold_at.lte.${safeToDate}),and(sold_at.is.null,created_at.gte.${safeFromDate},created_at.lte.${safeToDate})`);
+  } else if (safeFromDate) {
+    query = query.or(`sold_at.gte.${safeFromDate},and(sold_at.is.null,created_at.gte.${safeFromDate})`);
+  } else if (safeToDate) {
+    query = query.or(`sold_at.lte.${safeToDate},and(sold_at.is.null,created_at.lte.${safeToDate})`);
   }
 
   let { data: transactions, error: txnError } = await query;
@@ -257,8 +299,8 @@ export async function getSalesSummaryStats(filters?: {
       .eq('type', 'OUTBOUND')
       .eq('verified', true)
       .in('route', filters?.route ? [filters.route] : ['B2B', 'B2C']);
-    if (filters?.from_date) fallbackQuery = fallbackQuery.gte('created_at', filters.from_date);
-    if (filters?.to_date) fallbackQuery = fallbackQuery.lte('created_at', filters.to_date);
+    if (safeFromDate) fallbackQuery = fallbackQuery.gte('created_at', safeFromDate);
+    if (safeToDate) fallbackQuery = fallbackQuery.lte('created_at', safeToDate);
     const fallbackRes = await fallbackQuery;
     transactions = fallbackRes.data as any;
     txnError = fallbackRes.error;
@@ -408,6 +450,23 @@ export async function getSalesTimeSeries(params: {
   peak_bucket: { label: string; amount: number } | null;
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getSalesTimeSeries',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) {
+    return {
+      data: [],
+      period_total: 0,
+      period_units: 0,
+      period_txns: 0,
+      average_per_bucket: 0,
+      peak_bucket: null,
+      error: auth.error,
+    };
+  }
+
   const supabase = await createClient();
 
   const now = new Date();
@@ -415,8 +474,8 @@ export async function getSalesTimeSeries(params: {
 
   // 1. Query outbound verified transactions in the range
   // Determine date bounds: prioritize sold_at (actual date of sale) over created_at
-  const queryFrom = params.from_date;
-  const queryTo = params.to_date;
+  const queryFrom = sanitizeIsoDate(params.from_date);
+  const queryTo = sanitizeIsoDate(params.to_date);
 
   let query = supabase
     .from('transactions')
@@ -722,23 +781,6 @@ export async function fetchSalesPageData(params: {
   };
   error: string | null;
 }> {
-  const supabase = await createClient();
-  const pageLimit = params.limit || 50;
-  const pageOffset = params.offset || 0;
-  const routes = params.route ? [params.route] : ['B2B', 'B2C'];
-
-  // ── Date filter helper (sold_at priority, created_at fallback) ──
-  const withDateFilters = (q: any): any => {
-    if (params.from_date && params.to_date) {
-      return q.or(`and(sold_at.gte.${params.from_date},sold_at.lte.${params.to_date}),and(sold_at.is.null,created_at.gte.${params.from_date},created_at.lte.${params.to_date})`);
-    } else if (params.from_date) {
-      return q.or(`sold_at.gte.${params.from_date},and(sold_at.is.null,created_at.gte.${params.from_date})`);
-    } else if (params.to_date) {
-      return q.or(`sold_at.lte.${params.to_date},and(sold_at.is.null,created_at.lte.${params.to_date})`);
-    }
-    return q;
-  };
-
   // ── Default empty results ──────────────────────────────────
   const emptyStats = {
     total_revenue: 0, total_cost: 0, gross_profit: 0, profit_margin: 0,
@@ -748,6 +790,35 @@ export async function fetchSalesPageData(params: {
     data: [] as SalesTimeSeriesPoint[],
     period_total: 0, period_units: 0, period_txns: 0,
     average_per_bucket: 0, peak_bucket: null as { label: string; amount: number } | null,
+  };
+
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'fetchSalesPageData',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) {
+    return { sales: [], total: 0, stats: emptyStats, chart: emptyChart, error: auth.error };
+  }
+
+  const supabase = await createClient();
+  const pageLimit = params.limit || 50;
+  const pageOffset = params.offset || 0;
+  const routes = params.route ? [params.route] : ['B2B', 'B2C'];
+  const safeFromDate = sanitizeIsoDate(params.from_date);
+  const safeToDate = sanitizeIsoDate(params.to_date);
+  const safeSearch = sanitizeSearchTerm(params.search);
+
+  // ── Date filter helper (sold_at priority, created_at fallback) ──
+  const withDateFilters = (q: any): any => {
+    if (safeFromDate && safeToDate) {
+      return q.or(`and(sold_at.gte.${safeFromDate},sold_at.lte.${safeToDate}),and(sold_at.is.null,created_at.gte.${safeFromDate},created_at.lte.${safeToDate})`);
+    } else if (safeFromDate) {
+      return q.or(`sold_at.gte.${safeFromDate},and(sold_at.is.null,created_at.gte.${safeFromDate})`);
+    } else if (safeToDate) {
+      return q.or(`sold_at.lte.${safeToDate},and(sold_at.is.null,created_at.lte.${safeToDate})`);
+    }
+    return q;
   };
 
   // ══════════════════════════════════════════════════════════════
@@ -804,20 +875,19 @@ export async function fetchSalesPageData(params: {
 
   queryB = withDateFilters(queryB);
 
-  if (params.search) {
-    const cleanSearch = params.search.trim();
+  if (safeSearch) {
     // Also match by serial number in transaction_items
     const { data: matchedSerialItems } = await supabase
       .from('transaction_items')
       .select('transaction_id')
-      .ilike('serial_number', `%${cleanSearch}%`)
+      .ilike('serial_number', `%${safeSearch}%`)
       .limit(100);
 
     const serialTxnIds = Array.from(
       new Set((matchedSerialItems || []).map((m: any) => m.transaction_id).filter(Boolean))
     );
 
-    let searchClauses = `customer_name.ilike.%${cleanSearch}%,tracking_number.ilike.%${cleanSearch}%,sales_manager.ilike.%${cleanSearch}%`;
+    let searchClauses = `customer_name.ilike.%${safeSearch}%,tracking_number.ilike.%${safeSearch}%,sales_manager.ilike.%${safeSearch}%`;
     if (serialTxnIds.length > 0) {
       searchClauses += `,id.in.(${serialTxnIds.join(',')})`;
     }
@@ -1085,19 +1155,16 @@ export async function updateSalePrice(data: {
   serial_number: string;
   new_price: number;
 }): Promise<{ error: string | null }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'updateSalePrice',
+    resourceTable: 'transaction_items',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
 
-  const { data: { user } } = await supabase.auth.getUser();
-  if (user) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot edit sale prices.' };
-    }
-  }
+  const supabase = await createClient();
 
   if (data.new_price < 0) {
     return { error: 'Price cannot be negative' };
@@ -1133,19 +1200,16 @@ export async function batchUpdateSalePrices(data: {
   serial_numbers: string[];
   unit_price: number;
 }): Promise<{ error: string | null }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'batchUpdateSalePrices',
+    resourceTable: 'transaction_items',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
 
-  const { data: { user } } = await supabase.auth.getUser();
-  if (user) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot edit sale prices.' };
-    }
-  }
+  const supabase = await createClient();
 
   if (data.unit_price < 0) {
     return { error: 'Price cannot be negative' };
@@ -1184,24 +1248,20 @@ export async function updateSaleDate(data: {
   transaction_id: string;
   sold_at: string;
 }): Promise<{ error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'updateSaleDate',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
   } catch {
     supabase = await createClient();
-  }
-
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-  if (user) {
-    const { data: profile } = await authClient
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot edit date of sale.' };
-    }
   }
 
   if (!data.sold_at) {
@@ -1232,24 +1292,20 @@ export async function updateSaleNotes(data: {
   transaction_id: string;
   notes: string;
 }): Promise<{ error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'updateSaleNotes',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { error: auth.error };
+
   let supabase: any;
   try {
     supabase = createAdminClient();
   } catch {
     supabase = await createClient();
-  }
-
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-  if (user) {
-    const { data: profile } = await authClient
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-    if (profile?.role === 'VIEWER') {
-      return { error: 'Permission denied: View-only accounts cannot edit notes.' };
-    }
   }
 
   const { error } = await supabase
@@ -1278,29 +1334,22 @@ export async function updateSalePayment(data: {
   total_units_ordered?: number | null;
   notes?: string;
 }): Promise<{ error: string | null }> {
-  const authClient = await createClient();
-  const { data: { user } } = await authClient.auth.getUser();
-
-  if (!user) {
-    return { error: 'Authentication required.' };
-  }
-
-  // Strict Admin Role Check
-  const { data: profile } = await authClient
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  if (profile?.role !== 'ADMIN') {
-    return { error: 'Permission denied: Only administrators can edit payment and installment records.' };
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'updateSalePayment',
+    resourceTable: 'transactions',
+    resourceId: data.transaction_id,
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { error: auth.error };
   }
 
   let adminSupabase: any;
   try {
     adminSupabase = createAdminClient();
   } catch {
-    adminSupabase = authClient;
+    adminSupabase = await createClient();
   }
 
   const updatePayload: Record<string, any> = {
@@ -1362,6 +1411,13 @@ export async function exportSalesCSV(filters?: {
   route?: 'B2B' | 'B2C';
   search?: string;
 }): Promise<{ csv: string; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'exportSalesCSV',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { csv: '', error: auth.error };
+
   const result = await getSales({ ...filters, limit: 10000, offset: 0 });
 
   if (result.error) {
@@ -1414,6 +1470,13 @@ export async function exportSalesXLSX(filters?: {
   route?: 'B2B' | 'B2C';
   search?: string;
 }): Promise<{ base64?: string; error: string | null }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'exportSalesXLSX',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { error: auth.error };
+
   const result = await getSales({ ...filters, limit: 10000, offset: 0 });
 
   if (result.error) {

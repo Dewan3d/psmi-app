@@ -220,6 +220,15 @@ export async function bulkSwapSku(data: {
   skipped: { serial: string; reason: string }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'bulkSwapSku',
+    resourceTable: 'inventory_units',
+    resourceId: `${data.from_sku}->${data.to_sku}`,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { swapped: 0, skipped: [], error: auth.error };
+
   const supabase = await createClient();
 
   if (data.serial_numbers.length === 0) {

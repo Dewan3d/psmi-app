@@ -1,21 +1,29 @@
+import { timingSafeEqual } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { runShsAutoSync } from '@/lib/shs/auto-sync-engine';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
+function safeSecretEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 function isAuthorizedCron(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET?.trim();
   if (!secret) return false;
 
-  const authHeader = req.headers.get('authorization') || '';
-  if (authHeader === `Bearer ${secret}`) return true;
+  const authHeader = (req.headers.get('authorization') || '').trim();
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer && safeSecretEquals(bearer, secret)) return true;
+  }
 
-  const headerSecret = req.headers.get('x-cron-secret') || '';
-  if (headerSecret === secret) return true;
-
-  const querySecret = req.nextUrl.searchParams.get('secret') || '';
-  if (querySecret === secret) return true;
+  const headerSecret = (req.headers.get('x-cron-secret') || '').trim();
+  if (headerSecret && safeSecretEquals(headerSecret, secret)) return true;
 
   return false;
 }
@@ -28,13 +36,19 @@ async function handleSync(req: NextRequest) {
     );
   }
 
-  const batchSize = Number(req.nextUrl.searchParams.get('batchSize') || 50);
-  const detailLimit = Number(req.nextUrl.searchParams.get('detailLimit') || 25);
+  const rawBatchSize = Number(req.nextUrl.searchParams.get('batchSize') || 50);
+  const rawDetailLimit = Number(req.nextUrl.searchParams.get('detailLimit') || 25);
+  const batchSize = Number.isFinite(rawBatchSize)
+    ? Math.max(1, Math.min(200, Math.floor(rawBatchSize)))
+    : 50;
+  const detailLimit = Number.isFinite(rawDetailLimit)
+    ? Math.max(1, Math.min(100, Math.floor(rawDetailLimit)))
+    : 25;
   const includeStaff = req.nextUrl.searchParams.get('includeStaff') !== 'false';
 
   const result = await runShsAutoSync({
-    batchSize: Number.isFinite(batchSize) ? batchSize : 50,
-    detailLimit: Number.isFinite(detailLimit) ? detailLimit : 25,
+    batchSize,
+    detailLimit,
     includeStaff,
   });
 

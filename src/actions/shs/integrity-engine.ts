@@ -5,7 +5,7 @@
 // ============================================================
 
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getScrAssignedBranch, logAuditEvent } from '@/lib/auth/require-access';
+import { getScrAssignedBranch, logAuditEvent, requireAccess } from '@/lib/auth/require-access';
 import { normalizeShsBranchName, resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
 import { canonicalizeGroundZeroBranch, isAccessorySku } from '@/lib/shs/ground-zero-engine';
 import {
@@ -88,6 +88,13 @@ function normStaffName(s?: string | null): string {
 }
 
 export async function getBranchSummaries(): Promise<BranchStockSummary[]> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'getBranchSummaries',
+    resourceTable: 'shs_snapshots',
+  });
+  if (!auth.ok) return [];
+
   try {
     // Primary source: LIVE unified Supabase ledger (Ground Zero + Post-Cutoff CRM + /scan)
     try {
@@ -319,6 +326,14 @@ export async function getBranchSummaries(): Promise<BranchStockSummary[]> {
 export async function getBranchCustodyDetailsAction(
   branchName: string
 ): Promise<BranchCustodyInspectorData | null> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'getBranchCustodyDetailsAction',
+    resourceTable: 'shs_snapshots',
+    resourceId: branchName,
+  });
+  if (!auth.ok) return null;
+
   try {
     const scrBranch = await getScrAssignedBranch();
     if (scrBranch) {
@@ -394,11 +409,22 @@ export async function getStaffCustodyHistoryAction(
   branchName: string,
   staffName: string
 ): Promise<StaffCustodyHistoryData | null> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'getStaffCustodyHistoryAction',
+    resourceTable: 'shs_transfers',
+    resourceId: `${branchName}:${staffName}`,
+  });
+  if (!auth.ok) return null;
+
   try {
     const targetNorm = normStaffName(staffName);
     if (!targetNorm) return null;
 
     const branchDetails = await getBranchCustodyDetailsAction(branchName);
+    if (auth.user.role === 'SCR' && !branchDetails) {
+      return null;
+    }
     const custodianMatch = branchDetails?.custodians.find(
       (c) => normStaffName(c.name) === targetNorm
     );
@@ -617,9 +643,25 @@ export async function getStaffCustodyHistoryAction(
 
 // ── Search Device Journey by Serial Number ───────────────────
 export async function searchDeviceJourney(serialNumber: string) {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'searchDeviceJourney',
+    resourceTable: 'shs_transfer_items',
+    resourceId: serialNumber,
+  });
+  if (!auth.ok) {
+    return {
+      serialNumber: serialNumber.trim(),
+      isPaidSale: false,
+      isPendingPayment: false,
+      transfers: [],
+      sale: null,
+    };
+  }
+
   const admin = createAdminClient();
   const cleanSn = serialNumber.trim();
-  const safeSn = cleanSn.replace(/[,%()]/g, '');
+  const safeSn = cleanSn.replace(/[,%()\\]/g, '');
 
   const [{ data: items }, { data: sale }] = await Promise.all([
     admin
@@ -671,6 +713,13 @@ export async function searchDeviceJourney(serialNumber: string) {
 
 // ── List Post-Cutoff Lagos HQ Outbounds & Verification Status ─
 export async function getPostCutoffLagosOutbounds() {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getPostCutoffLagosOutbounds',
+    resourceTable: 'shs_transfers',
+  });
+  if (!auth.ok) return [];
+
   try {
     const log = await getCachedHqOutboundsLog();
     const combined = [...log.recordedOutbounds, ...log.pendingOrIssueOutbounds].filter(
@@ -716,6 +765,14 @@ function formatDdMmYyyy(dateStr?: string | null): string {
 }
 
 export async function invalidateShsLedgerCache(): Promise<void> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'invalidateShsLedgerCache',
+    resourceTable: 'shs_snapshots',
+    logSuccess: true,
+  });
+  if (!auth.ok) return;
+
   await invalidateShsCloudSnapshots();
   clearLiveLedgerSnapshotCache();
 }
@@ -726,6 +783,19 @@ export async function getBranchOutboundsLogAction(): Promise<{
   pendingOrIssueOutbounds: BranchOutboundRecord[];
   branchLastSent: BranchLastOutboundSummary[];
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getBranchOutboundsLogAction',
+    resourceTable: 'shs_transfers',
+  });
+  if (!auth.ok) {
+    return {
+      recordedOutbounds: [],
+      pendingOrIssueOutbounds: [],
+      branchLastSent: [],
+    };
+  }
+
   try {
     return await getCachedHqOutboundsLog();
   } catch (err) {
@@ -742,6 +812,14 @@ export async function getBranchOutboundsLogAction(): Promise<{
 export async function getAllotmentTransferDetailsAction(
   allotNo: string
 ): Promise<AllotmentTransferDetailModalData | null> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getAllotmentTransferDetailsAction',
+    resourceTable: 'shs_transfers',
+    resourceId: allotNo,
+  });
+  if (!auth.ok) return null;
+
   try {
     const cleanAllot = String(allotNo || '').trim();
     if (!cleanAllot) return null;
@@ -829,6 +907,14 @@ export async function getAllotmentTransferDetailsAction(
 export async function getSaleOrderDetailModalAction(
   orderNo: string
 ): Promise<SaleOrderDetailModalData | null> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getSaleOrderDetailModalAction',
+    resourceTable: 'shs_sales',
+    resourceId: orderNo,
+  });
+  if (!auth.ok) return null;
+
   try {
     const cleanOrd = String(orderNo || '').trim();
     if (!cleanOrd) return null;
@@ -900,6 +986,41 @@ export async function getStockAuditMovementSheetAction(params: {
   mode?: 'DAILY' | 'WEEKLY';
   targetDate?: string;
 }): Promise<StockMovementSheetData> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getStockAuditMovementSheetAction',
+    resourceTable: 'shs_snapshots',
+    resourceId: params.branch || 'ALL',
+  });
+  if (!auth.ok) {
+    return {
+      branch: params.branch || 'ALL',
+      mode: params.mode || 'DAILY',
+      startDate: params.targetDate || '',
+      endDate: params.targetDate || '',
+      availableDates: [],
+      dateActivities: [],
+      columns: [],
+      rows: [],
+      totals: {
+        branch_opening_shs: 0,
+        scr_opening_shs: 0,
+        field_opening_shs: 0,
+        scr_closing_shs: 0,
+        tse_closing_shs: 0,
+        dsa_closing_shs: 0,
+        field_closing_shs: 0,
+        branch_closing_shs: 0,
+        branch_opening_acc: 0,
+        scr_opening_acc: 0,
+        field_opening_acc: 0,
+        scr_closing_acc: 0,
+        field_closing_acc: 0,
+        branch_closing_acc: 0,
+      },
+    };
+  }
+
   return buildLiveStockAuditSheet(params);
 }
 
@@ -907,6 +1028,34 @@ export async function getStockAuditMovementSheetAction(params: {
 export async function getShsAnalyticsDataAction(
   selectedBranch = 'ALL'
 ): Promise<ShsAnalyticsData> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getShsAnalyticsDataAction',
+    resourceTable: 'shs_snapshots',
+    resourceId: selectedBranch,
+  });
+  if (!auth.ok) {
+    return {
+      selectedBranch,
+      branches: [],
+      kpis: {
+        totalBranchStock: 0,
+        scrStock: 0,
+        tseStock: 0,
+        dsaStock: 0,
+        accessoriesStock: 0,
+        totalVerifiedSales: 0,
+        salesLast30d: 0,
+        fieldConversionRate: 0,
+      },
+      custodySplitChart: [],
+      velocityTrendChart: [],
+      skuDistributionChart: [],
+      dsaConversionChart: [],
+      custodyFunnel: [],
+    };
+  }
+
   const [summaries, liveSnapshot, agg] = await Promise.all([
     getBranchSummaries(),
     buildLiveBranchLedgerSnapshot(),

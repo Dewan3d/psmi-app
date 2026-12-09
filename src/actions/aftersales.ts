@@ -17,12 +17,16 @@ import {
   AftersalesReplacementWithDetails,
 } from '@/lib/types/database';
 
+function sanitizePostgrestTerm(raw: string): string {
+  return raw.trim().replace(/[,%()\\]/g, '');
+}
+
 export interface CreateReplacementInput {
   linked_transaction_id?: string | null;
   customer_name: string;
   reason: string;
   notes?: string | null;
-  user_id: string;
+  user_id?: string;
   items: {
     original_serial: string;
     replacement_serial?: string | null;
@@ -173,7 +177,7 @@ export async function createAftersalesReplacement(
       customer_name: input.customer_name.trim(),
       reason: input.reason.trim(),
       notes: input.notes?.trim() || null,
-      handled_by: input.user_id,
+      handled_by: auth.user.userId,
     })
     .select()
     .single();
@@ -243,6 +247,13 @@ export async function getAftersalesReplacements(filters?: {
   total: number;
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getAftersalesReplacements',
+    resourceTable: 'aftersales_replacements',
+  });
+  if (!auth.ok) return { data: [], total: 0, error: auth.error };
+
   const supabase = await createClient();
 
   let query = supabase
@@ -253,7 +264,10 @@ export async function getAftersalesReplacements(filters?: {
   if (filters?.from_date) query = query.gte('created_at', filters.from_date);
   if (filters?.to_date) query = query.lte('created_at', filters.to_date);
   if (filters?.search) {
-    query = query.or(`customer_name.ilike.%${filters.search}%,reason.ilike.%${filters.search}%`);
+    const safeSearch = sanitizePostgrestTerm(filters.search);
+    if (safeSearch) {
+      query = query.or(`customer_name.ilike.%${safeSearch}%,reason.ilike.%${safeSearch}%`);
+    }
   }
 
   const limit = filters?.limit || 50;
@@ -345,8 +359,15 @@ export async function searchOutboundOrdersForReplacement(query: string): Promise
   }[];
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'searchOutboundOrdersForReplacement',
+    resourceTable: 'transactions',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
   const supabase = await createClient();
-  const trimmed = query.trim();
+  const trimmed = sanitizePostgrestTerm(query);
 
   if (!trimmed) {
     return { data: [], error: null };
@@ -445,6 +466,18 @@ export async function getAftersalesStats(): Promise<{
   };
   error: string | null;
 }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getAftersalesStats',
+    resourceTable: 'aftersales_replacements',
+  });
+  if (!auth.ok) {
+    return {
+      data: { totalReplacements: 0, replacementsThisMonth: 0, unitsReplaced: 0 },
+      error: auth.error,
+    };
+  }
+
   const supabase = await createClient();
 
   // Total replacements
