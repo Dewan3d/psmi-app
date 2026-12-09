@@ -4,11 +4,12 @@
 // PSMI System — SKU Detail Interactive Client Component
 // ============================================================
 
-import { useState, useTransition } from 'react';
+import { useState, useTransition, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  ArrowUpRight,
   Barcode,
   Boxes,
   Package,
@@ -21,7 +22,6 @@ import {
   Copy,
   Clock,
   Search,
-  Filter,
   ChevronLeft,
   ChevronRight,
   Check,
@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { Product, UnitStatus } from '@/lib/types/database';
 import { updateProduct } from '@/actions/products';
+import type { SoldUnitSaleLink } from '@/actions/inventory';
 import { useUser } from '@/app/(dashboard)/components/user-context';
 
 type UnitItem = {
@@ -161,14 +162,19 @@ const statusConfig: Record<
 export default function SkuDetailClient({
   initialProduct,
   initialUnits,
+  initialSoldSalesMap = {},
+  initialSearchSn = '',
 }: {
   initialProduct: Product;
   initialUnits: UnitItem[];
+  initialSoldSalesMap?: Record<string, SoldUnitSaleLink>;
+  initialSearchSn?: string;
 }) {
   const router = useRouter();
   const { isViewer } = useUser();
   const [product, setProduct] = useState<Product>(initialProduct);
   const [units] = useState<UnitItem[]>(initialUnits);
+  const tableSectionRef = useRef<HTMLDivElement>(null);
 
   // Edit Modal state
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -183,18 +189,39 @@ export default function SkuDetailClient({
   // Copy indicator state
   const [copiedSn, setCopiedSn] = useState<string | null>(null);
 
+  const initialMatchedUnit = initialSearchSn
+    ? initialUnits.find((u) => u.serial_number.toLowerCase() === initialSearchSn.toLowerCase())
+    : undefined;
+
   // Serial Numbers Table Filter & Pagination
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState(initialSearchSn);
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    if (initialMatchedUnit?.status === 'SOLD') return 'SOLD';
+    if (initialSearchSn) return 'ALL';
+    return 'ACTIVE';
+  });
   const [currentPage, setCurrentPage] = useState(1);
 
   // Image load error fallback state
   const [imageLoadError, setImageLoadError] = useState(false);
 
+  // Scroll to the serials table when deep-linked from Global Search (?sn=...)
+  useEffect(() => {
+    if (initialSearchSn && tableSectionRef.current) {
+      tableSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [initialSearchSn]);
+
   const handleCopy = (text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedSn(text);
     setTimeout(() => setCopiedSn(null), 2000);
+  };
+
+  const handleStatusCardClick = (status: UnitStatus) => {
+    setStatusFilter((prev) => (prev === status ? 'ACTIVE' : status));
+    setCurrentPage(1);
+    tableSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   const handleSaveProduct = (e: React.FormEvent) => {
@@ -221,10 +248,23 @@ export default function SkuDetailClient({
     });
   };
 
-  // Filter units
+  // Filter units (when searching directly under Active Stock, also include SOLD matches so searches never miss)
+  const cleanSearch = searchQuery.trim().toLowerCase();
   const filteredUnits = units.filter((u) => {
-    const matchesSearch = u.serial_number.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === 'ALL' || u.status === statusFilter;
+    const saleInfo = initialSoldSalesMap[u.serial_number];
+    const matchesSearch =
+      !cleanSearch ||
+      u.serial_number.toLowerCase().includes(cleanSearch) ||
+      (saleInfo?.customerName || '').toLowerCase().includes(cleanSearch) ||
+      (saleInfo?.referenceNo || '').toLowerCase().includes(cleanSearch);
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+          ? cleanSearch
+            ? true
+            : u.status !== 'SOLD'
+          : u.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -248,8 +288,19 @@ export default function SkuDetailClient({
     statusBreakdown[u.status as UnitStatus]++;
   }
 
-  const totalStock = units.length;
+  // Active on-hand stock excludes SOLD units so Total in Stock and Low Stock Threshold stay accurate
+  const totalStock = units.length - statusBreakdown.SOLD;
+  const soldCount = statusBreakdown.SOLD;
   const barcodeValue = product.barcode || product.sku;
+
+  // Bounded pagination buttons (prevents overflow on SKUs with many units)
+  const visiblePageNumbers = (() => {
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const pages = new Set<number>([1, totalPages, currentPage]);
+    if (currentPage > 1) pages.add(currentPage - 1);
+    if (currentPage < totalPages) pages.add(currentPage + 1);
+    return Array.from(pages).sort((a, b) => a - b);
+  })();
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -275,8 +326,9 @@ export default function SkuDetailClient({
               <Barcode className="w-3.5 h-3.5" />
               {product.sku}
             </span>
-            <span className="text-sm text-slate-400">
-              {totalStock} unit{totalStock !== 1 ? 's' : ''} total
+            <span className="text-sm text-slate-600 tabular-nums">
+              {totalStock} in stock
+              {soldCount > 0 ? ` · ${soldCount} sold` : ''}
             </span>
           </div>
         </div>
@@ -385,30 +437,66 @@ export default function SkuDetailClient({
             </div>
           </div>
 
-          {/* Status Breakdown Grid */}
+          {/* Status Breakdown Grid (Clickable Cards Filter the Table Below) */}
           <div className="bg-white rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] p-5">
-            <h2 className="text-base font-semibold text-slate-800 mb-4">
-              Status Breakdown
-            </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h2 className="text-base font-semibold text-slate-800">
+                Status Breakdown
+              </h2>
+              <span className="text-xs text-slate-500">
+                Click any status to filter serials
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               {(Object.entries(statusBreakdown) as [UnitStatus, number][])
-                .filter(([status]) => status !== 'SOLD' && status !== 'IN_TRANSIT')
+                .filter(([status, count]) => status !== 'IN_TRANSIT' || count > 0)
                 .map(([status, count]) => {
                   const cfg = statusConfig[status];
                   const IconComponent = cfg.icon;
+                  const isActive = statusFilter === status;
+                  const isSoldCard = status === 'SOLD';
                   return (
-                    <div
+                    <button
                       key={status}
-                      className="flex items-center gap-3 p-3 rounded-xl bg-slate-50/80 hover:bg-slate-50 transition-colors"
+                      type="button"
+                      onClick={() => handleStatusCardClick(status)}
+                      aria-pressed={isActive}
+                      className={`flex items-center gap-3 p-3 rounded-xl text-left transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                        isActive
+                          ? isSoldCard
+                            ? 'bg-teal-50 ring-2 ring-teal-500 shadow-xs'
+                            : 'bg-indigo-50/70 ring-2 ring-indigo-500 shadow-xs'
+                          : 'bg-slate-50/80 hover:bg-slate-100/80'
+                      }`}
                     >
-                      <div className={`p-2 rounded-lg ${cfg.bgClass}`}>
+                      <div className={`p-2 rounded-lg shrink-0 ${cfg.bgClass}`}>
                         <IconComponent className={`w-4 h-4 ${cfg.textClass}`} />
                       </div>
-                      <div>
-                        <p className="text-lg font-bold text-slate-900">{count}</p>
-                        <p className="text-xs text-slate-500">{cfg.label}</p>
+                      <div className="min-w-0">
+                        <p
+                          className={`text-lg font-bold tabular-nums leading-tight ${
+                            isActive
+                              ? isSoldCard
+                                ? 'text-teal-950'
+                                : 'text-indigo-950'
+                              : 'text-slate-900'
+                          }`}
+                        >
+                          {count}
+                        </p>
+                        <p
+                          className={`text-xs truncate ${
+                            isActive
+                              ? isSoldCard
+                                ? 'text-teal-800 font-semibold'
+                                : 'text-indigo-800 font-semibold'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {cfg.label}
+                        </p>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
             </div>
@@ -459,8 +547,11 @@ export default function SkuDetailClient({
         </div>
       </div>
 
-      {/* ── Serial Numbers Inventory Table (Paginated at 20/page) ──────────────── */}
-      <div className="bg-white rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] overflow-hidden">
+      {/* ── Serial Numbers Inventory Table ──────────────────── */}
+      <div
+        ref={tableSectionRef}
+        className="bg-white rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] overflow-hidden"
+      >
         {/* Table Header Controls */}
         <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -475,17 +566,30 @@ export default function SkuDetailClient({
           <div className="flex flex-wrap items-center gap-3">
             {/* Search Input */}
             <div className="relative flex-1 sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search serial number..."
+                placeholder="Search serial, customer, ref..."
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="w-full pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear serial search"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setCurrentPage(1);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Status Filter */}
@@ -496,15 +600,18 @@ export default function SkuDetailClient({
                   setStatusFilter(e.target.value);
                   setCurrentPage(1);
                 }}
+                aria-label="Filter units by status"
                 className="pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
               >
-                <option value="ALL">All Statuses ({units.length})</option>
+                <option value="ACTIVE">Active Stock ({totalStock})</option>
+                <option value="ALL">All Units ({units.length})</option>
                 <option value="IN_WAREHOUSE">In Warehouse ({statusBreakdown.IN_WAREHOUSE})</option>
                 <option value="RESERVED">Reserved ({statusBreakdown.RESERVED})</option>
                 <option value="IN_BRANCH">In Branch ({statusBreakdown.IN_BRANCH})</option>
                 <option value="SOLD">Sold ({statusBreakdown.SOLD})</option>
                 <option value="DAMAGED_REPAIR">Damaged ({statusBreakdown.DAMAGED_REPAIR})</option>
                 <option value="PENDING_SERIAL">Pending Serial ({statusBreakdown.PENDING_SERIAL})</option>
+                <option value="REPOSSESSED">Repossessed ({statusBreakdown.REPOSSESSED})</option>
               </select>
             </div>
           </div>
@@ -514,13 +621,13 @@ export default function SkuDetailClient({
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-100 text-slate-500 font-semibold uppercase tracking-wider">
+              <tr className="bg-slate-50/80 border-b border-slate-100 text-slate-600 font-semibold uppercase tracking-wider">
                 <th className="py-3 px-4">#</th>
                 <th className="py-3 px-4">Serial Number</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Location</th>
-                <th className="py-3 px-4">Receive Date</th>
-                <th className="py-3 px-4 text-right">Age / FIFO</th>
+                <th className="py-3 px-4">Location / Buyer</th>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4 text-right">Age / Sale</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -528,24 +635,44 @@ export default function SkuDetailClient({
                 paginatedUnits.map((unit, index) => {
                   const cfg = statusConfig[unit.status as UnitStatus] || statusConfig.IN_WAREHOUSE;
                   const globalIndex = startIndex + index + 1;
+                  const isSold = unit.status === 'SOLD';
+                  const saleInfo = isSold ? initialSoldSalesMap[unit.serial_number] : undefined;
+                  const isHighlighted =
+                    Boolean(initialSearchSn) &&
+                    unit.serial_number.toLowerCase() === initialSearchSn.toLowerCase();
 
                   const ageDays = Math.max(0, Math.floor((Date.now() - new Date(unit.upload_date).getTime()) / (1000 * 60 * 60 * 24)));
                   const fifoBadge =
                     ageDays > 90
                       ? { label: `${ageDays}d (Alert)`, color: 'bg-rose-50 text-rose-700 border-rose-200' }
                       : ageDays > 30
-                      ? { label: `${ageDays}d`, color: 'bg-amber-50 text-amber-700 border-amber-200' }
+                      ? { label: `${ageDays}d`, color: 'bg-amber-50 text-amber-800 border-amber-200' }
                       : { label: `${ageDays}d`, color: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
 
+                  const fallbackSaleHref = `/sales?sn=${encodeURIComponent(unit.serial_number)}`;
+
                   return (
-                    <tr key={unit.serial_number} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3 px-4 text-slate-400 font-mono">{globalIndex}</td>
+                    <tr
+                      key={unit.serial_number}
+                      className={`transition-colors ${
+                        isHighlighted
+                          ? 'bg-indigo-50/50 hover:bg-indigo-50/70'
+                          : 'hover:bg-slate-50/60'
+                      }`}
+                    >
+                      <td className="py-3 px-4 text-slate-500 font-mono tabular-nums">{globalIndex}</td>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2 font-mono font-medium text-slate-900">
-                          {unit.serial_number}
+                          <span>{unit.serial_number}</span>
+                          {isHighlighted && (
+                            <span className="font-sans text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                              Matched
+                            </span>
+                          )}
                           <button
+                            type="button"
                             onClick={() => handleCopy(unit.serial_number)}
-                            className="p-1 text-slate-400 hover:text-slate-600 rounded transition-colors"
+                            className="p-1 text-slate-500 hover:text-slate-800 rounded transition-colors cursor-pointer"
                             title="Copy Serial Number"
                           >
                             {copiedSn === unit.serial_number ? (
@@ -561,23 +688,50 @@ export default function SkuDetailClient({
                           {cfg.label}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-slate-600 font-medium">
-                        {unit.locations?.name || 'Main Warehouse'}
+                      <td className="py-3 px-4 text-slate-700 font-medium">
+                        {isSold && saleInfo?.customerName ? (
+                          <div>
+                            <div className="text-slate-900 font-semibold">{saleInfo.customerName}</div>
+                            {saleInfo.referenceNo && (
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {saleInfo.referenceNo}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          unit.locations?.name || 'Main Warehouse'
+                        )}
                       </td>
-                      <td className="py-3 px-4 text-slate-500 font-mono">
-                        {new Date(unit.upload_date).toLocaleDateString()}
+                      <td className="py-3 px-4 text-slate-600 font-mono tabular-nums">
+                        {new Date(
+                          isSold && saleInfo?.soldAt ? saleInfo.soldAt : unit.upload_date
+                        ).toLocaleDateString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <span className={`inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full border ${fifoBadge.color}`}>
-                          {fifoBadge.label}
-                        </span>
+                        {isSold ? (
+                          <Link
+                            href={saleInfo?.saleHref || fallbackSaleHref}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-50 hover:bg-teal-700 text-teal-800 hover:text-white border border-teal-200 hover:border-teal-700 transition-colors duration-150"
+                          >
+                            <span>View Sale</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </Link>
+                        ) : (
+                          <span className={`inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${fifoBadge.color}`}>
+                            {fifoBadge.label}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-400">
+                  <td colSpan={6} className="py-8 text-center text-slate-500">
                     No serial numbers found matching filters.
                   </td>
                 </tr>
@@ -588,43 +742,52 @@ export default function SkuDetailClient({
 
         {/* Pagination Footer */}
         {filteredUnits.length > 0 && (
-          <div className="p-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <div>
-              Showing <span className="font-semibold text-slate-800">{startIndex + 1}</span> to{' '}
-              <span className="font-semibold text-slate-800">
+          <div className="p-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="tabular-nums">
+              Showing <span className="font-semibold text-slate-900">{startIndex + 1}</span> to{' '}
+              <span className="font-semibold text-slate-900">
                 {Math.min(startIndex + ITEMS_PER_PAGE, filteredUnits.length)}
               </span>{' '}
-              of <span className="font-semibold text-slate-800">{filteredUnits.length}</span> serials
+              of <span className="font-semibold text-slate-900">{filteredUnits.length}</span> serials
             </div>
 
             <div className="flex items-center gap-1">
               <button
+                type="button"
                 disabled={currentPage === 1}
                 onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 title="Previous Page"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
 
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-                <button
-                  key={page}
-                  onClick={() => setCurrentPage(page)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    currentPage === page
-                      ? 'bg-indigo-600 text-white font-bold shadow-sm'
-                      : 'text-slate-600 border border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {page}
-                </button>
-              ))}
+              {visiblePageNumbers.map((page, idx) => {
+                const prevPage = visiblePageNumbers[idx - 1];
+                const showGap = prevPage !== undefined && page - prevPage > 1;
+                return (
+                  <span key={page} className="inline-flex items-center gap-1">
+                    {showGap && <span className="px-1.5 text-slate-500">…</span>}
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(page)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+                        currentPage === page
+                          ? 'bg-indigo-600 text-white font-bold shadow-sm'
+                          : 'text-slate-600 border border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {page}
+                    </button>
+                  </span>
+                );
+              })}
 
               <button
+                type="button"
                 disabled={currentPage === totalPages}
                 onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 title="Next Page"
               >
                 <ChevronRight className="w-4 h-4" />

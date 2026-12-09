@@ -14,6 +14,11 @@ export type GlobalSearchResultItem = {
   href: string;
   badge?: string;
   badgeColor?: string;
+  secondaryAction?: {
+    label: string;
+    href: string;
+    title?: string;
+  };
 };
 
 export type GlobalSearchResponse = {
@@ -22,6 +27,23 @@ export type GlobalSearchResponse = {
   orders: GlobalSearchResultItem[];
   totalCount: number;
 };
+
+type LinkedSaleInfo =
+  | {
+      kind: 'HQ';
+      transactionId: string;
+      customerName: string | null;
+      trackingNumber: string | null;
+      route: string | null;
+      verified: boolean;
+    }
+  | {
+      kind: 'SHS';
+      orderNo: string;
+      branch: string | null;
+      customerName: string | null;
+      orderDate: string | null;
+    };
 
 export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearchResponse> {
   const query = rawQuery.trim();
@@ -58,14 +80,15 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
       try {
         const { data, error } = await supabase
           .from('transactions')
-          .select('id, tracking_number, type, route, created_at, notes, customer_name, locations!to_location_id(name)')
+          .select(
+            'id, tracking_number, type, route, verified, created_at, notes, customer_name, locations!to_location_id(name)'
+          )
           .or(`tracking_number.ilike.%${query}%,notes.ilike.%${query}%,customer_name.ilike.%${query}%`)
           .order('created_at', { ascending: false })
           .limit(8);
 
         if (!error && data) return data;
 
-        // Fallback without customer_name if column not created yet
         const { data: fallbackData } = await supabase
           .from('transactions')
           .select('id, tracking_number, type, route, created_at, notes, locations!to_location_id(name)')
@@ -85,6 +108,74 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
       txnsPromise,
     ]);
 
+    // 4. For any matched SOLD serials (at most 6), batch-resolve their linked sale record
+    const rawSerials: any[] = serialsRes.data || [];
+    const soldSerials = rawSerials
+      .filter((u) => u.status === 'SOLD' && u.serial_number)
+      .map((u) => String(u.serial_number));
+
+    const linkedSalesMap = new Map<string, LinkedSaleInfo>();
+
+    if (soldSerials.length > 0) {
+      const [hqItemsRes, shsSalesRes] = await Promise.all([
+        supabase
+          .from('transaction_items')
+          .select(
+            'serial_number, transaction_id, transactions(id, type, route, verified, tracking_number, customer_name, sold_at, created_at)'
+          )
+          .in('serial_number', soldSerials),
+        supabase
+          .from('shs_sales')
+          .select('order_no, order_date, branch, customer_name, sn')
+          .in('sn', soldSerials)
+          .order('order_date', { ascending: false }),
+      ]);
+
+      // Group HQ outbound transactions per serial, preferring latest verified B2B/B2C sale
+      const hqCandidates = new Map<string, any[]>();
+      for (const row of hqItemsRes.data || []) {
+        const txn = Array.isArray(row.transactions) ? row.transactions[0] : row.transactions;
+        if (!txn || txn.type !== 'OUTBOUND') continue;
+        const key = String(row.serial_number);
+        const list = hqCandidates.get(key) || [];
+        list.push(txn);
+        hqCandidates.set(key, list);
+      }
+
+      for (const [sn, txns] of hqCandidates.entries()) {
+        txns.sort((a, b) => {
+          const scoreA = (a.verified && (a.route === 'B2B' || a.route === 'B2C') ? 2 : a.verified ? 1 : 0);
+          const scoreB = (b.verified && (b.route === 'B2B' || b.route === 'B2C') ? 2 : b.verified ? 1 : 0);
+          if (scoreB !== scoreA) return scoreB - scoreA;
+          return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        });
+        const best = txns[0];
+        if (best) {
+          linkedSalesMap.set(sn, {
+            kind: 'HQ',
+            transactionId: best.id,
+            customerName: best.customer_name || null,
+            trackingNumber: best.tracking_number || null,
+            route: best.route || null,
+            verified: Boolean(best.verified),
+          });
+        }
+      }
+
+      // Fallback to Bluetti SHS sales if no HQ B2B/B2C sale found
+      for (const s of shsSalesRes.data || []) {
+        const sn = String(s.sn || '').trim();
+        if (!sn || linkedSalesMap.has(sn)) continue;
+        linkedSalesMap.set(sn, {
+          kind: 'SHS',
+          orderNo: String(s.order_no || '').trim(),
+          branch: s.branch ? String(s.branch).trim() : null,
+          customerName: s.customer_name ? String(s.customer_name).trim() : null,
+          orderDate: s.order_date ? String(s.order_date).slice(0, 10) : null,
+        });
+      }
+    }
+
     // Map Products
     const products: GlobalSearchResultItem[] = (prodsRes.data || []).map((p: any) => ({
       id: p.sku,
@@ -92,28 +183,77 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
       title: p.model_name,
       subtitle: `SKU: ${p.sku}`,
       href: `/inventory/${encodeURIComponent(p.sku)}`,
-      badge: p.category_badge === 'POWER_STATION' ? '⚡ Power Station'
-           : p.category_badge === 'SHS' ? '☀️ SHS'
-           : p.category_badge === 'ACCESSORIES' ? '🔌 Accessory'
-           : 'SKU',
+      badge:
+        p.category_badge === 'POWER_STATION'
+          ? 'Power Station'
+          : p.category_badge === 'SHS'
+            ? 'SHS'
+            : p.category_badge === 'ACCESSORIES'
+              ? 'Accessory'
+              : 'SKU',
       badgeColor: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     }));
 
     // Map Serials
-    const serials: GlobalSearchResultItem[] = (serialsRes.data || []).map((u: any) => {
+    const serials: GlobalSearchResultItem[] = rawSerials.map((u: any) => {
       const model = u.products?.model_name || u.sku;
       const loc = u.locations?.name || 'Inventory';
+      const sn = String(u.serial_number);
+      const linked = u.status === 'SOLD' ? linkedSalesMap.get(sn) : undefined;
+
+      let subtitle = `${model} · Location: ${loc}`;
+      let secondaryAction: GlobalSearchResultItem['secondaryAction'];
+
+      if (linked?.kind === 'HQ') {
+        const isDirectSale = linked.verified && (linked.route === 'B2B' || linked.route === 'B2C');
+        const customerLabel = linked.customerName || 'Customer';
+        subtitle = `${model} · Sold to ${customerLabel}${linked.trackingNumber ? ` · ${linked.trackingNumber}` : ''}`;
+        secondaryAction = isDirectSale
+          ? {
+              label: 'View Sale',
+              href: `/sales?sn=${encodeURIComponent(sn)}&saleId=${encodeURIComponent(linked.transactionId)}`,
+              title: `Open sale record for ${customerLabel}`,
+            }
+          : {
+              label: 'View Outbound',
+              href: '/outbound',
+              title: `Open outbound record ${linked.trackingNumber || ''}`,
+            };
+      } else if (linked?.kind === 'SHS') {
+        const customerLabel = linked.customerName || linked.orderNo;
+        subtitle = `${model} · SHS Sale${linked.branch ? ` (${linked.branch})` : ''} · ${customerLabel}`;
+        const params = new URLSearchParams({ view: 'sales' });
+        if (linked.branch) params.set('branch', linked.branch);
+        if (linked.orderDate) params.set('anchor', linked.orderDate);
+        secondaryAction = {
+          label: 'View Sale',
+          href: `/shs/analytics?${params.toString()}`,
+          title: `Open SHS sale ${linked.orderNo}`,
+        };
+      } else if (u.status === 'SOLD') {
+        secondaryAction = {
+          label: 'View Sale',
+          href: `/sales?sn=${encodeURIComponent(sn)}`,
+          title: `Search sales for ${sn}`,
+        };
+      }
+
       return {
-        id: u.serial_number,
+        id: sn,
         category: 'serial',
-        title: u.serial_number,
-        subtitle: `${model} · Location: ${loc}`,
-        href: `/inventory/${encodeURIComponent(u.sku)}`,
+        title: sn,
+        subtitle,
+        href: `/inventory/${encodeURIComponent(u.sku)}?sn=${encodeURIComponent(sn)}`,
         badge: u.status ? u.status.replace(/_/g, ' ') : 'UNIT',
-        badgeColor: u.status === 'IN_WAREHOUSE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : u.status === 'SOLD' ? 'bg-teal-50 text-teal-700 border-teal-200'
-                  : u.status === 'RESERVED' || u.status === 'IN_TRANSIT' ? 'bg-blue-50 text-blue-700 border-blue-200'
-                  : 'bg-amber-50 text-amber-700 border-amber-200',
+        badgeColor:
+          u.status === 'IN_WAREHOUSE'
+            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            : u.status === 'SOLD'
+              ? 'bg-teal-50 text-teal-800 border-teal-200'
+              : u.status === 'RESERVED' || u.status === 'IN_TRANSIT'
+                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200',
+        secondaryAction,
       };
     });
 
@@ -121,7 +261,7 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
     const orders: GlobalSearchResultItem[] = (txnsData || []).map((t: any) => {
       const isOutbound = t.type === 'OUTBOUND';
       const tracking = t.tracking_number || t.id.slice(0, 8);
-      const isSale = isOutbound && (t.route === 'B2B' || t.route === 'B2C');
+      const isSale = isOutbound && (t.route === 'B2B' || t.route === 'B2C') && t.verified !== false;
 
       let dest = '';
       if (t.customer_name) {
@@ -132,16 +272,23 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
         dest = isSale ? 'Direct Customer' : 'Internal Transfer';
       }
 
+      const saleHref = t.tracking_number
+        ? `/sales?sn=${encodeURIComponent(t.tracking_number)}&saleId=${encodeURIComponent(t.id)}`
+        : `/sales?saleId=${encodeURIComponent(t.id)}`;
+
       return {
         id: t.id,
         category: isSale ? 'sale' : 'order',
         title: tracking,
         subtitle: `${t.type} ${t.route ? `(${t.route})` : ''} · ${dest}`,
-        href: t.type === 'INBOUND' ? `/inbound/${t.id}` : isSale ? '/sales' : '/outbound',
+        href: t.type === 'INBOUND' ? `/inbound/${t.id}` : isSale ? saleHref : '/outbound',
         badge: t.type === 'INBOUND' ? 'INBOUND' : isSale ? 'SALE' : 'DISPATCH',
-        badgeColor: t.type === 'INBOUND' ? 'bg-sky-50 text-sky-700 border-sky-200'
-                  : isSale ? 'bg-violet-50 text-violet-700 border-violet-200'
-                  : 'bg-indigo-50 text-indigo-700 border-indigo-200',
+        badgeColor:
+          t.type === 'INBOUND'
+            ? 'bg-sky-50 text-sky-700 border-sky-200'
+            : isSale
+              ? 'bg-violet-50 text-violet-700 border-violet-200'
+              : 'bg-indigo-50 text-indigo-700 border-indigo-200',
       };
     });
 

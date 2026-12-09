@@ -5,11 +5,11 @@
 // ============================================================
 // Instant search across products, serial numbers, inbound/outbound
 // receipts, and sales orders. Features debounced querying,
-// categorized results, keyboard navigation (Ctrl+K), and quick links.
+// categorized results, keyboard navigation (Ctrl+K), and inline
+// quick jumps (e.g., View Sale beside SOLD serials).
 // ============================================================
 
 import { useState, useEffect, useRef, useTransition } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -18,11 +18,7 @@ import {
   Boxes,
   Tag,
   Truck,
-  ArrowRight,
-  TrendingUp,
-  PackageCheck,
-  Building2,
-  Clock,
+  ArrowUpRight,
 } from 'lucide-react';
 import { performGlobalSearch, GlobalSearchResponse, GlobalSearchResultItem } from '@/actions/search';
 
@@ -91,19 +87,27 @@ export default function GlobalSearchBar() {
     return () => clearTimeout(timer);
   }, [query]);
 
-  function handleSelect(item: GlobalSearchResultItem) {
+  function navigateTo(href: string) {
     setIsOpen(false);
     setQuery('');
-    router.push(item.href);
+    router.push(href);
+  }
+
+  function handleSelect(item: GlobalSearchResultItem) {
+    navigateTo(item.href);
   }
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev < allItems.length - 1 ? prev + 1 : 0));
+      if (allItems.length > 0) {
+        setSelectedIndex((prev) => (prev < allItems.length - 1 ? prev + 1 : 0));
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : allItems.length - 1));
+      if (allItems.length > 0) {
+        setSelectedIndex((prev) => (prev > 0 ? prev - 1 : allItems.length - 1));
+      }
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (selectedIndex >= 0 && selectedIndex < allItems.length) {
@@ -118,7 +122,7 @@ export default function GlobalSearchBar() {
     <div ref={containerRef} className="relative w-full sm:w-80 md:w-96 lg:w-[28rem]">
       {/* Search Input Box */}
       <div className="relative flex items-center">
-        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
         <input
           ref={inputRef}
           type="text"
@@ -136,26 +140,28 @@ export default function GlobalSearchBar() {
           }}
           onKeyDown={handleInputKeyDown}
           placeholder="Search inventory, orders..."
-          className="w-full pl-10 pr-20 py-2 text-sm bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl placeholder:text-slate-400 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-400 transition-all shadow-sm"
+          className="w-full pl-10 pr-20 py-2 text-sm bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl placeholder:text-slate-500 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-400 transition-all shadow-sm"
         />
 
         <div className="absolute right-2.5 flex items-center gap-1">
           {isPending ? (
-            <Loader2 className="w-4 h-4 text-indigo-500 animate-spin" />
+            <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
           ) : query ? (
             <button
+              type="button"
+              aria-label="Clear search"
               onClick={() => {
                 setQuery('');
                 setResults(null);
                 setIsOpen(false);
                 inputRef.current?.focus();
               }}
-              className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-200/60 transition-colors"
+              className="p-1 text-slate-500 hover:text-slate-700 rounded-lg hover:bg-slate-200/60 transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           ) : (
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-400 bg-slate-200/60 border border-slate-300/60 rounded">
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-500 bg-slate-200/60 border border-slate-300/60 rounded">
               Ctrl+K
             </kbd>
           )}
@@ -166,25 +172,28 @@ export default function GlobalSearchBar() {
       {isOpen && query.trim().length >= 2 && (
         <div className="absolute left-0 right-0 top-full mt-2 bg-white rounded-2xl shadow-2xl border border-slate-200/80 overflow-hidden z-50 animate-fade-in divide-y divide-slate-100 max-h-[80vh] flex flex-col">
           {/* Header */}
-          <div className="px-4 py-2.5 bg-slate-50/80 flex items-center justify-between text-xs text-slate-500 font-medium">
+          <div className="px-4 py-2.5 bg-slate-50/80 flex items-center justify-between text-xs text-slate-600 font-medium">
             <span>
               {isPending
                 ? 'Searching…'
                 : results
-                ? `${results.totalCount} result${results.totalCount === 1 ? '' : 's'} for "${query}"`
-                : 'Searching…'}
+                  ? `${results.totalCount} result${results.totalCount === 1 ? '' : 's'} for "${query}"`
+                  : 'Searching…'}
             </span>
-            <span className="text-[10px] text-slate-400 hidden sm:inline">Use ↑↓ to navigate, Enter to select</span>
+            <span className="text-[11px] text-slate-500 hidden sm:inline">
+              Use ↑↓ to navigate, Enter to select
+            </span>
           </div>
 
           <div className="overflow-y-auto flex-1 p-2 space-y-3">
             {/* Empty State */}
             {!isPending && results && results.totalCount === 0 && (
               <div className="py-8 text-center px-4">
-                <Search className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-700">No results found</p>
-                <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
-                  We couldn’t find any SKUs, serial numbers, or orders matching <span className="font-semibold text-slate-600 font-mono">"{query}"</span>.
+                <Search className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-800">No results found</p>
+                <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
+                  No SKUs, serial numbers, or orders matched{' '}
+                  <span className="font-semibold text-slate-700 font-mono">&ldquo;{query}&rdquo;</span>.
                 </p>
               </div>
             )}
@@ -192,8 +201,8 @@ export default function GlobalSearchBar() {
             {/* Products / SKUs */}
             {results && results.products.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
-                  <Boxes className="w-3 h-3 text-indigo-500" /> Products & SKUs
+                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-500 uppercase flex items-center gap-1.5">
+                  <Boxes className="w-3 h-3 text-indigo-600" /> Products &amp; SKUs
                 </div>
                 <div className="space-y-1 mt-1">
                   {results.products.map((p) => {
@@ -202,19 +211,34 @@ export default function GlobalSearchBar() {
                     return (
                       <button
                         key={p.id}
+                        type="button"
                         onClick={() => handleSelect(p)}
-                        className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between transition-colors group cursor-pointer ${
+                        className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors group cursor-pointer ${
                           isSelected ? 'bg-indigo-50 border border-indigo-200' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 pr-2">
-                          <p className="text-xs font-semibold text-slate-900 group-hover:text-indigo-600 transition-colors truncate">
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-xs font-semibold transition-colors truncate ${
+                              isSelected
+                                ? 'text-indigo-950'
+                                : 'text-slate-900 group-hover:text-indigo-700'
+                            }`}
+                          >
                             {p.title}
                           </p>
-                          <p className="text-[11px] font-mono text-slate-400 mt-0.5">{p.subtitle}</p>
+                          <p
+                            className={`text-[11px] font-mono mt-0.5 truncate ${
+                              isSelected ? 'text-indigo-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {p.subtitle}
+                          </p>
                         </div>
                         {p.badge && (
-                          <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${p.badgeColor}`}>
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${p.badgeColor}`}
+                          >
                             {p.badge}
                           </span>
                         )}
@@ -228,33 +252,70 @@ export default function GlobalSearchBar() {
             {/* Serial Numbers */}
             {results && results.serials.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
-                  <Tag className="w-3 h-3 text-emerald-500" /> Serial Numbers
+                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-500 uppercase flex items-center gap-1.5">
+                  <Tag className="w-3 h-3 text-emerald-600" /> Serial Numbers
                 </div>
                 <div className="space-y-1 mt-1">
                   {results.serials.map((s) => {
                     itemCounter++;
                     const isSelected = selectedIndex === itemCounter;
                     return (
-                      <button
+                      <div
                         key={s.id}
-                        onClick={() => handleSelect(s)}
-                        className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between transition-colors group cursor-pointer ${
-                          isSelected ? 'bg-emerald-50 border border-emerald-200' : 'hover:bg-slate-50'
+                        className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors group ${
+                          isSelected
+                            ? 'bg-emerald-50 border border-emerald-200'
+                            : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 pr-2">
-                          <p className="text-xs font-mono font-bold text-slate-900 group-hover:text-emerald-700 transition-colors truncate">
+                        <button
+                          type="button"
+                          onClick={() => handleSelect(s)}
+                          title="Open in SKU inventory"
+                          className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-md"
+                        >
+                          <p
+                            className={`text-xs font-mono font-bold transition-colors truncate ${
+                              isSelected
+                                ? 'text-emerald-950'
+                                : 'text-slate-900 group-hover:text-emerald-800'
+                            }`}
+                          >
                             {s.title}
                           </p>
-                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">{s.subtitle}</p>
+                          <p
+                            className={`text-[11px] mt-0.5 truncate ${
+                              isSelected ? 'text-emerald-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {s.subtitle}
+                          </p>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {s.badge && (
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${s.badgeColor}`}
+                            >
+                              {s.badge}
+                            </span>
+                          )}
+                          {s.secondaryAction && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigateTo(s.secondaryAction!.href);
+                              }}
+                              title={s.secondaryAction.title || s.secondaryAction.label}
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 hover:border-indigo-600 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                            >
+                              <span>{s.secondaryAction.label}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
-                        {s.badge && (
-                          <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${s.badgeColor}`}>
-                            {s.badge}
-                          </span>
-                        )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -264,8 +325,8 @@ export default function GlobalSearchBar() {
             {/* Orders & Shipments */}
             {results && results.orders.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
-                  <Truck className="w-3 h-3 text-sky-500" /> Shipments & Orders
+                <div className="px-2.5 py-1 text-[11px] font-bold tracking-wider text-slate-500 uppercase flex items-center gap-1.5">
+                  <Truck className="w-3 h-3 text-sky-600" /> Shipments &amp; Orders
                 </div>
                 <div className="space-y-1 mt-1">
                   {results.orders.map((o) => {
@@ -274,19 +335,34 @@ export default function GlobalSearchBar() {
                     return (
                       <button
                         key={o.id}
+                        type="button"
                         onClick={() => handleSelect(o)}
-                        className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between transition-colors group cursor-pointer ${
+                        className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors group cursor-pointer ${
                           isSelected ? 'bg-sky-50 border border-sky-200' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 pr-2">
-                          <p className="text-xs font-mono font-bold text-slate-900 group-hover:text-sky-700 transition-colors truncate">
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-xs font-mono font-bold transition-colors truncate ${
+                              isSelected
+                                ? 'text-sky-950'
+                                : 'text-slate-900 group-hover:text-sky-800'
+                            }`}
+                          >
                             {o.title}
                           </p>
-                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">{o.subtitle}</p>
+                          <p
+                            className={`text-[11px] mt-0.5 truncate ${
+                              isSelected ? 'text-sky-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {o.subtitle}
+                          </p>
                         </div>
                         {o.badge && (
-                          <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${o.badgeColor}`}>
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${o.badgeColor}`}
+                          >
                             {o.badge}
                           </span>
                         )}
@@ -300,11 +376,15 @@ export default function GlobalSearchBar() {
 
           {/* Footer Quick Tips */}
           {results && results.totalCount > 0 && (
-            <div className="px-4 py-2 bg-slate-50/60 text-[11px] text-slate-400 flex items-center justify-between">
-              <span>Click any item to view its details</span>
-              <span className="flex items-center gap-1 text-indigo-600 font-medium hover:underline">
+            <div className="px-4 py-2 bg-slate-50/60 text-[11px] text-slate-500 flex items-center justify-between">
+              <span>Click a row for inventory or View Sale on sold units</span>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="text-indigo-700 font-medium hover:underline cursor-pointer"
+              >
                 Esc to close
-              </span>
+              </button>
             </div>
           )}
         </div>

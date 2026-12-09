@@ -8,7 +8,8 @@
 
 'use client';
 
-import { useState, useEffect, useTransition } from 'react';
+import { useState, useEffect, useTransition, Suspense } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
 import {
   TrendingUp,
   DollarSign,
@@ -841,20 +842,31 @@ function SaleNotesSection({
 // ── Serial Number Display & Copy Component for Sale Breakdown ──
 function SkuSerialsCell({
   items,
+  highlightSerial,
 }: {
   items: Array<{
     serial_number: string;
     sale_price: number | null;
   }>;
+  highlightSerial?: string;
 }) {
   const [copiedSn, setCopiedSn] = useState<string | null>(null);
   const [copiedAll, setCopiedAll] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
 
   // Filter serialized devices vs non-serialized bulk accessories
-  const serializedItems = items.filter(
+  const rawSerialized = items.filter(
     (i) => i.serial_number && i.serial_number !== 'N/A' && !i.serial_number.startsWith('NS-')
   );
+  const highlightLower = (highlightSerial || '').trim().toLowerCase();
+  // Always surface a matched serial first so users don't have to hunt behind "+N more"
+  const serializedItems = highlightLower
+    ? [...rawSerialized].sort((a, b) => {
+        const aMatch = a.serial_number.toLowerCase() === highlightLower ? 1 : 0;
+        const bMatch = b.serial_number.toLowerCase() === highlightLower ? 1 : 0;
+        return bMatch - aMatch;
+      })
+    : rawSerialized;
   const nonSerializedCount = items.length - serializedItems.length;
 
   const handleCopy = (sn: string, e: React.MouseEvent) => {
@@ -894,18 +906,35 @@ function SkuSerialsCell({
       <div className="flex flex-wrap items-center gap-1.5">
         {displayItems.map((item) => {
           const isCopied = copiedSn === item.serial_number;
+          const isMatched =
+            Boolean(highlightLower) && item.serial_number.toLowerCase() === highlightLower;
           return (
             <div
               key={item.serial_number}
               onClick={(e) => handleCopy(item.serial_number, e)}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-medium bg-slate-50 hover:bg-indigo-50/80 text-slate-800 border border-slate-200/90 hover:border-indigo-300 transition-all cursor-pointer group shadow-2xs select-none"
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-medium border transition-all cursor-pointer group shadow-2xs select-none ${
+                isMatched
+                  ? 'bg-teal-100 border-teal-400 text-teal-950 ring-1 ring-teal-400/50'
+                  : 'bg-slate-50 hover:bg-indigo-50/80 text-slate-800 border-slate-200/90 hover:border-indigo-300'
+              }`}
               title={`Serial: ${item.serial_number}${item.sale_price != null ? ` • ${formatNaira(item.sale_price)}` : ''}\nClick to copy`}
             >
-              <span className="select-all tracking-tight font-semibold text-slate-900 group-hover:text-indigo-950">
+              <span
+                className={`select-all tracking-tight font-semibold ${
+                  isMatched ? 'text-teal-950' : 'text-slate-900 group-hover:text-indigo-950'
+                }`}
+              >
                 {item.serial_number}
               </span>
+              {isMatched && (
+                <span className="font-sans text-[10px] font-semibold text-teal-800">
+                  Match
+                </span>
+              )}
               <span
-                className="text-slate-400 group-hover:text-indigo-600 transition-colors p-0.5"
+                className={`transition-colors p-0.5 ${
+                  isMatched ? 'text-teal-700' : 'text-slate-400 group-hover:text-indigo-600'
+                }`}
                 aria-label={`Copy ${item.serial_number}`}
               >
                 {isCopied ? (
@@ -966,14 +995,24 @@ function SkuSerialsCell({
 function SaleRow({
   sale,
   onPriceUpdated,
+  defaultExpanded = false,
+  highlightSerial,
 }: {
   sale: SaleRecord;
   onPriceUpdated: () => void;
+  defaultExpanded?: boolean;
+  highlightSerial?: string;
 }) {
   const { isViewer, isAdmin } = useUser();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [showDevicePrices, setShowDevicePrices] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (defaultExpanded) {
+      setExpanded(true);
+    }
+  }, [defaultExpanded]);
 
   const badge = routeBadge[sale.route] || routeBadge.B2C;
 
@@ -1022,7 +1061,11 @@ function SaleRow({
   return (
     <>
       <tr
-        className="hover:bg-slate-50/60 transition-colors cursor-pointer border-b border-slate-100 last:border-0"
+        className={`transition-colors cursor-pointer border-b border-slate-100 last:border-0 ${
+          defaultExpanded
+            ? 'bg-teal-50/40 hover:bg-teal-50/60'
+            : 'hover:bg-slate-50/60'
+        }`}
         onClick={() => setExpanded(!expanded)}
       >
         <td className="px-4 py-3.5 text-sm text-slate-600 whitespace-nowrap">
@@ -1263,7 +1306,10 @@ function SaleRow({
                                 </span>
                               </td>
                               <td className="px-4 py-3 align-middle">
-                                <SkuSerialsCell items={grp.items} />
+                                <SkuSerialsCell
+                                  items={grp.items}
+                                  highlightSerial={highlightSerial}
+                                />
                               </td>
                               <td className="px-4 py-3 text-center align-middle">
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
@@ -1334,8 +1380,13 @@ function SaleRow({
   );
 }
 
-// ── Main Sales Page ───────────────────────────────────────────
-export default function SalesPage() {
+// ── Main Sales Page Inner (reads URL deep-link params) ────────
+function SalesPageInner() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const urlSn = (searchParams.get('sn') || '').trim();
+  const urlSaleId = (searchParams.get('saleId') || '').trim();
+
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [stats, setStats] = useState<{
     total_revenue: number;
@@ -1365,18 +1416,43 @@ export default function SalesPage() {
   });
   const [chartLoading, setChartLoading] = useState(true);
 
-  // Filter States
-  const [filterScope, setFilterScope] = useState<FilterScope>('this_week');
+  // Filter States (default to 'all' when arriving from a serial / sale deep-link)
+  const [filterScope, setFilterScope] = useState<FilterScope>(() =>
+    urlSn || urlSaleId ? 'all' : 'this_week'
+  );
   const [customFromDate, setCustomFromDate] = useState<string>('');
   const [customToDate, setCustomToDate] = useState<string>('');
   const [routeFilter, setRouteFilter] = useState<'all' | 'B2B' | 'B2C'>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => urlSn);
+  const [activeHighlightSn, setActiveHighlightSn] = useState(() => urlSn);
+  const [activeTargetSaleId, setActiveTargetSaleId] = useState(() => urlSaleId);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'xlsx' | null>(null);
   const ITEMS_PER_PAGE = 20;
   const currentScopeConfig = getScopeDateRange(filterScope, customFromDate, customToDate);
+
+  // Sync if user navigates to another ?sn=... / ?saleId=... while already on /sales
+  useEffect(() => {
+    if (urlSn || urlSaleId) {
+      setFilterScope('all');
+      setSearchQuery(urlSn);
+      setActiveHighlightSn(urlSn);
+      setActiveTargetSaleId(urlSaleId);
+      setCurrentPage(1);
+    }
+  }, [urlSn, urlSaleId]);
+
+  function clearDeepLinkFilter() {
+    setSearchQuery('');
+    setActiveHighlightSn('');
+    setActiveTargetSaleId('');
+    setCurrentPage(1);
+    if (urlSn || urlSaleId) {
+      router.replace('/sales');
+    }
+  }
 
   async function fetchData() {
     // If user selected custom_date filter, do NOT trigger loading or queries until BOTH customFromDate and customToDate are filled!
@@ -1662,14 +1738,22 @@ export default function SalesPage() {
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (!val.trim() && (activeHighlightSn || activeTargetSaleId)) {
+                    setActiveHighlightSn('');
+                    setActiveTargetSaleId('');
+                  }
+                }}
                 placeholder="Search customer, rep, model, SKU, serial number..."
                 className="w-full pl-9 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 focus:bg-white transition-all shadow-xs"
               />
               {searchQuery && (
                 <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  type="button"
+                  onClick={clearDeepLinkFilter}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1774,16 +1858,33 @@ export default function SalesPage() {
 
       {/* ── Sales Transactions Table ──────────────────────────── */}
       <div className="bg-white rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] border border-slate-100 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
               <BarChart3 className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-800">Sales Transactions</h2>
-              <p className="text-xs text-slate-400">{totalCount} sale(s) found in {currentScopeConfig.title}</p>
+              <p className="text-xs text-slate-500">{totalCount} sale(s) found in {currentScopeConfig.title}</p>
             </div>
           </div>
+
+          {activeHighlightSn && (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200 text-xs text-teal-900">
+              <span>
+                Filtered to serial{' '}
+                <strong className="font-mono font-semibold text-teal-950">{activeHighlightSn}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={clearDeepLinkFilter}
+                className="inline-flex items-center gap-0.5 font-semibold text-teal-800 hover:text-teal-950 underline cursor-pointer"
+              >
+                Clear
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </div>
 
         {loading ? (
@@ -1817,13 +1918,24 @@ export default function SalesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sales.map((sale) => (
-                    <SaleRow
-                      key={sale.transaction_id}
-                      sale={sale}
-                      onPriceUpdated={fetchData}
-                    />
-                  ))}
+                  {sales.map((sale) => {
+                    const isMatchedSale = Boolean(
+                      (activeTargetSaleId && sale.transaction_id === activeTargetSaleId) ||
+                        (activeHighlightSn &&
+                          sale.items.some(
+                            (i) => i.serial_number.toLowerCase() === activeHighlightSn.toLowerCase()
+                          ))
+                    );
+                    return (
+                      <SaleRow
+                        key={sale.transaction_id}
+                        sale={sale}
+                        onPriceUpdated={fetchData}
+                        defaultExpanded={isMatchedSale}
+                        highlightSerial={activeHighlightSn || undefined}
+                      />
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1856,5 +1968,21 @@ export default function SalesPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function SalesPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-6 pb-12 animate-pulse">
+          <div className="h-10 w-64 bg-slate-200/70 rounded-xl" />
+          <div className="h-32 bg-white border border-slate-200 rounded-2xl" />
+          <div className="h-72 bg-white border border-slate-200 rounded-2xl" />
+        </div>
+      }
+    >
+      <SalesPageInner />
+    </Suspense>
   );
 }
