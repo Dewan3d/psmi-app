@@ -20,6 +20,7 @@ import {
   replayLiveShsLedger,
   resolveGroundZeroCutoffIso,
 } from '@/lib/shs/live-ledger-engine';
+import { readLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 
 export interface StaffWalletSummary {
   staffId: string;
@@ -238,7 +239,7 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
     myBranch = loc?.name || null;
   }
 
-  const [{ data: gzConfig }, roster, { rows: movements, migrationNeeded }] = await Promise.all([
+  const [{ data: gzConfig }, roster, { rows: movements, migrationNeeded }, crmLiveCustody] = await Promise.all([
     admin
       .from('ground_zero_config')
       .select('is_locked, as_of_date, source_filename, updated_at')
@@ -246,6 +247,7 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
       .maybeSingle(),
     fetchAllRoster(admin),
     fetchAllWalletMovements(admin, isScr ? myBranch : null),
+    readLiveCrmCustodySnapshot(admin),
   ]);
 
   const effectiveAsOfIso = gzConfig ? resolveGroundZeroCutoffIso(gzConfig) : null;
@@ -340,14 +342,72 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
   let totalAccessoryUnits = 0;
   let promotedCount = 0;
 
-  for (const g of grouped.values()) {
-    let serializedCount = 0;
-    for (const qty of g.serialBalances.values()) {
-      if (qty > 0) serializedCount += qty;
+  // Build authoritative live CRM counts per staffId when live CRM custody is available
+  const hasLiveCrm = Boolean(crmLiveCustody && crmLiveCustody.devices.length > 0);
+  const liveByStaffId = new Map<
+    string,
+    {
+      staffName: string;
+      role: string;
+      branch: string;
+      isActive: boolean;
+      serializedCount: number;
+      accessoryUnits: number;
     }
+  >();
+  if (hasLiveCrm && crmLiveCustody) {
+    const myBranchLow = myBranch ? myBranch.trim().toLowerCase() : null;
+    for (const d of crmLiveCustody.devices) {
+      if (isScr && myBranchLow && d.branch.trim().toLowerCase() !== myBranchLow) continue;
+      const sid = d.holderCode || d.holderUid;
+      const prev = liveByStaffId.get(sid) || {
+        staffName: d.holderName,
+        role: d.holderRole,
+        branch: d.branch,
+        isActive: d.isHolderActive,
+        serializedCount: 0,
+        accessoryUnits: 0,
+      };
+      prev.serializedCount += 1;
+      liveByStaffId.set(sid, prev);
+    }
+    for (const a of crmLiveCustody.accessories) {
+      if (isScr && myBranchLow && a.branch.trim().toLowerCase() !== myBranchLow) continue;
+      const sid = a.holderCode || a.holderUid;
+      const prev = liveByStaffId.get(sid) || {
+        staffName: a.holderName,
+        role: a.holderRole,
+        branch: a.branch,
+        isActive: a.isHolderActive,
+        serializedCount: 0,
+        accessoryUnits: 0,
+      };
+      prev.accessoryUnits += a.quantity;
+      liveByStaffId.set(sid, prev);
+    }
+  }
+
+  const seenStaffIds = new Set<string>();
+
+  for (const g of grouped.values()) {
+    seenStaffIds.add(g.staffId);
+    const liveEntry = liveByStaffId.get(g.staffId);
+    let serializedCount = 0;
     let accessoryUnits = 0;
-    for (const qty of g.accessoryBalances.values()) {
-      if (qty > 0) accessoryUnits += qty;
+
+    if (hasLiveCrm) {
+      // Branch Store synthetic wallets stay at 0 when live CRM per-staff wallets are active
+      if (liveEntry) {
+        serializedCount = liveEntry.serializedCount;
+        accessoryUnits = liveEntry.accessoryUnits;
+      }
+    } else {
+      for (const qty of g.serialBalances.values()) {
+        if (qty > 0) serializedCount += qty;
+      }
+      for (const qty of g.accessoryBalances.values()) {
+        if (qty > 0) accessoryUnits += qty;
+      }
     }
 
     const rolesSeen = Array.from(g.rolesSet);
@@ -356,21 +416,45 @@ export async function getStaffWalletsOverviewAction(): Promise<StaffWalletsOverv
 
     totalSerializedHeld += serializedCount;
     totalAccessoryUnits += accessoryUnits;
-    if (g.branch) branchSet.add(g.branch);
+    const effBranch = liveEntry?.branch || g.branch;
+    if (effBranch) branchSet.add(effBranch);
 
     wallets.push({
       staffId: g.staffId,
-      staffName: g.staffName,
-      currentRole: g.currentRole,
+      staffName: liveEntry?.staffName || g.staffName,
+      currentRole: liveEntry?.role || g.currentRole,
       rolesSeen,
       isPromoted,
-      branch: g.branch,
-      isActive: g.isActive,
+      branch: effBranch,
+      isActive: liveEntry ? liveEntry.isActive : g.isActive,
       serializedCount,
       accessoryUnits,
       movementCount: g.movementCount,
       lastEventAt: g.lastEventAt,
     });
+  }
+
+  // Also add any live CRM stock holders who had no post-cutoff ledger rows yet
+  if (hasLiveCrm) {
+    for (const [sid, live] of liveByStaffId.entries()) {
+      if (seenStaffIds.has(sid)) continue;
+      totalSerializedHeld += live.serializedCount;
+      totalAccessoryUnits += live.accessoryUnits;
+      if (live.branch) branchSet.add(live.branch);
+      wallets.push({
+        staffId: sid,
+        staffName: live.staffName,
+        currentRole: live.role,
+        rolesSeen: [live.role],
+        isPromoted: false,
+        branch: live.branch,
+        isActive: live.isActive,
+        serializedCount: live.serializedCount,
+        accessoryUnits: live.accessoryUnits,
+        movementCount: 0,
+        lastEventAt: crmLiveCustody?.syncedAt || null,
+      });
+    }
   }
 
   wallets.sort(
@@ -411,6 +495,7 @@ export async function getStaffWalletDetailAction(staffId: string): Promise<Staff
   }
 
   const admin = createAdminClient();
+  const crmLiveCustody = await readLiveCrmCustodySnapshot(admin);
   const movements: StaffWalletMovementRow[] = [];
   const pageSize = 1000;
   for (let from = 0; ; from += pageSize) {
@@ -429,7 +514,15 @@ export async function getStaffWalletDetailAction(staffId: string): Promise<Staff
     if (rows.length < pageSize) break;
   }
 
-  if (movements.length === 0) {
+  const liveDevs = (crmLiveCustody?.devices || []).filter(
+    (d) => d.holderCode === staffId || d.holderUid === staffId
+  );
+  const liveAccs = (crmLiveCustody?.accessories || []).filter(
+    (a) => a.holderCode === staffId || a.holderUid === staffId
+  );
+  const hasLiveCrm = Boolean(crmLiveCustody && crmLiveCustody.devices.length > 0);
+
+  if (movements.length === 0 && liveDevs.length === 0 && liveAccs.length === 0) {
     return { ok: true, summary: null, heldSerials: [], accessoryBalances: [], movements: [] };
   }
 
@@ -441,7 +534,10 @@ export async function getStaffWalletDetailAction(staffId: string): Promise<Staff
       .eq('id', auth.user.locationId)
       .maybeSingle();
     const myBranch = (loc?.name || '').trim().toLowerCase();
-    const belongsToBranch = movements.some((m) => m.branch.trim().toLowerCase() === myBranch);
+    const belongsToBranch =
+      movements.some((m) => m.branch.trim().toLowerCase() === myBranch) ||
+      liveDevs.some((d) => d.branch.trim().toLowerCase() === myBranch) ||
+      liveAccs.some((a) => a.branch.trim().toLowerCase() === myBranch);
     if (!belongsToBranch) {
       return {
         ok: false,
@@ -454,53 +550,80 @@ export async function getStaffWalletDetailAction(staffId: string): Promise<Staff
     }
   }
 
-  // Compute current held serials & accessory balances
-  const serialNet = new Map<string, { qty: number; sku: string; since: string; source: string }>();
-  const accNet = new Map<string, number>();
+  // Compute current held serials & accessory balances:
+  // Use authoritative live Bluetti CRM holdings when synced; fallback to ledger replay otherwise.
   const rolesSet = new Set<string>();
-
-  for (const m of [...movements].reverse()) {
+  for (const m of movements) {
     if (m.staff_role) rolesSet.add(m.staff_role);
-    if (m.is_serialized && m.serial_number) {
-      const prev = serialNet.get(m.serial_number);
-      serialNet.set(m.serial_number, {
-        qty: (prev?.qty || 0) + m.qty_delta,
-        sku: m.sku,
-        since: m.event_at,
-        source: m.event_type,
-      });
-    } else {
-      accNet.set(m.sku, (accNet.get(m.sku) || 0) + m.qty_delta);
-    }
   }
 
-  const heldSerials = Array.from(serialNet.entries())
-    .filter(([, v]) => v.qty > 0)
-    .map(([serialNumber, v]) => ({ serialNumber, sku: v.sku, since: v.since, source: v.source }))
-    .sort((a, b) => a.sku.localeCompare(b.sku) || a.serialNumber.localeCompare(b.serialNumber));
+  let heldSerials: Array<{ serialNumber: string; sku: string; since: string; source: string }> = [];
+  let accessoryBalances: Array<{ sku: string; qty: number }> = [];
 
-  const accessoryBalances = Array.from(accNet.entries())
-    .filter(([, qty]) => qty > 0)
-    .map(([sku, qty]) => ({ sku, qty }))
-    .sort((a, b) => b.qty - a.qty);
+  if (hasLiveCrm) {
+    heldSerials = liveDevs
+      .map((d) => ({
+        serialNumber: d.sn,
+        sku: d.sku,
+        since: d.receivedDate || crmLiveCustody!.syncedAt,
+        source: d.crmTypeName || 'CRM Live Custody',
+      }))
+      .sort((a, b) => a.sku.localeCompare(b.sku) || a.serialNumber.localeCompare(b.serialNumber));
+
+    const accAgg = new Map<string, number>();
+    for (const a of liveAccs) {
+      accAgg.set(a.sku, (accAgg.get(a.sku) || 0) + a.quantity);
+    }
+    accessoryBalances = Array.from(accAgg.entries())
+      .filter(([, qty]) => qty > 0)
+      .map(([sku, qty]) => ({ sku, qty }))
+      .sort((a, b) => b.qty - a.qty);
+  } else {
+    const serialNet = new Map<string, { qty: number; sku: string; since: string; source: string }>();
+    const accNet = new Map<string, number>();
+    for (const m of [...movements].reverse()) {
+      if (m.is_serialized && m.serial_number) {
+        const prev = serialNet.get(m.serial_number);
+        serialNet.set(m.serial_number, {
+          qty: (prev?.qty || 0) + m.qty_delta,
+          sku: m.sku,
+          since: m.event_at,
+          source: m.event_type,
+        });
+      } else {
+        accNet.set(m.sku, (accNet.get(m.sku) || 0) + m.qty_delta);
+      }
+    }
+    heldSerials = Array.from(serialNet.entries())
+      .filter(([, v]) => v.qty > 0)
+      .map(([serialNumber, v]) => ({ serialNumber, sku: v.sku, since: v.since, source: v.source }))
+      .sort((a, b) => a.sku.localeCompare(b.sku) || a.serialNumber.localeCompare(b.serialNumber));
+
+    accessoryBalances = Array.from(accNet.entries())
+      .filter(([, qty]) => qty > 0)
+      .map(([sku, qty]) => ({ sku, qty }))
+      .sort((a, b) => b.qty - a.qty);
+  }
 
   const latest = movements[0];
+  const sampleLive = liveDevs[0] || liveAccs[0];
+  if (sampleLive?.holderRole) rolesSet.add(sampleLive.holderRole);
   const rolesSeen = Array.from(rolesSet);
 
   return {
     ok: true,
     summary: {
       staffId,
-      staffName: latest.staff_name,
-      currentRole: latest.staff_role,
+      staffName: sampleLive?.holderName || latest?.staff_name || staffId,
+      currentRole: sampleLive?.holderRole || latest?.staff_role || 'DSA',
       rolesSeen,
       isPromoted: rolesSeen.length > 1,
-      branch: latest.branch,
-      isActive: true,
+      branch: sampleLive?.branch || latest?.branch || 'Unknown',
+      isActive: sampleLive ? sampleLive.isHolderActive : true,
       serializedCount: heldSerials.length,
       accessoryUnits: accessoryBalances.reduce((s, a) => s + a.qty, 0),
       movementCount: movements.length,
-      lastEventAt: latest.event_at,
+      lastEventAt: latest?.event_at || crmLiveCustody?.syncedAt || null,
     },
     heldSerials,
     accessoryBalances,

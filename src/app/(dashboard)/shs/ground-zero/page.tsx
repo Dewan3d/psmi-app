@@ -32,6 +32,7 @@ import {
 import {
   getGroundZeroOverviewAction,
   importGroundZeroExcelAction,
+  refreshGroundZeroLiveCrmAction,
   getVerifyModeSessionsAction,
   approveVerifyModeSessionAction,
   getUnclaimedPoolAction,
@@ -64,6 +65,8 @@ function formatStatusLabel(status: string): string {
       return 'Shortfall';
     case 'SURPLUS':
       return 'Surplus';
+    case 'NON_PAYGO':
+      return 'Non-PAYGO';
     default:
       return status;
   }
@@ -78,6 +81,9 @@ function getStatusPillClasses(status: string): string {
   }
   if (status === 'SURPLUS') {
     return 'bg-red-100 text-red-800';
+  }
+  if (status === 'NON_PAYGO') {
+    return 'bg-indigo-50 text-indigo-700';
   }
   return 'bg-slate-100 text-slate-700';
 }
@@ -489,6 +495,18 @@ export default function GroundZeroBaselinePage() {
     }
   };
 
+  const handleRefreshLiveCrm = async () => {
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await refreshGroundZeroLiveCrmAction();
+      setBanner({ type: res.success ? 'success' : 'error', message: res.message });
+      if (res.success) await Promise.all([loadOverview(), loadUnclaimed(unclaimedSearch)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRunSerialGuard = async () => {
     setBusy(true);
     try {
@@ -544,7 +562,7 @@ export default function GroundZeroBaselinePage() {
                   )}
                 </div>
                 <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                  Reconcile physical branch counts against CRM serials, verify exceptions, and lock the opening stock baseline.
+                  Compare your physical branch stock sheets directly against Live Active Bluetti CRM stock (excluding inactive staff, closed branches, and non-PAYGO power stations).
                 </p>
                 {sourceFilename && (
                   <p className="inline-flex items-center gap-1.5 text-xs text-slate-500 mt-1.5">
@@ -569,15 +587,27 @@ export default function GroundZeroBaselinePage() {
             aria-label="Import branch summary Excel workbook"
           />
           {isAdmin && (
-            <button
-              type="button"
-              disabled={busy || isLocked || overview?.migrationNeeded}
-              onClick={() => fileInputRef.current?.click()}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              {busy ? 'Importing...' : 'Import Excel'}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={busy || isLocked || overview?.migrationNeeded}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {busy ? 'Working...' : 'Import Excel'}
+              </button>
+              <button
+                type="button"
+                disabled={busy || isLocked || overview?.migrationNeeded || !overview || overview.rows.length === 0}
+                onClick={handleRefreshLiveCrm}
+                title="Recompute variances against the latest Live Active Bluetti CRM custody snapshot"
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                Reconcile vs Live CRM
+              </button>
+            </>
           )}
           <button
             type="button"

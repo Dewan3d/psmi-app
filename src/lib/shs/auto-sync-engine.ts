@@ -12,6 +12,7 @@ import {
   type CrmAftersalesRecord,
   type CrmAllotmentSummary,
   type CrmSaleRecord,
+  type CrmStaffMember,
   fetchCrmAftersalesDetail,
   fetchCrmAftersalesPage,
   fetchCrmAllotmentsPage,
@@ -20,6 +21,7 @@ import {
   fetchCrmStaffList,
   loginToBluettiCrm,
 } from '@/lib/shs/crm-client';
+import { syncLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import {
   buildLiveBranchLedgerSnapshot,
@@ -66,6 +68,15 @@ export interface AutoSyncSummary {
   details: { processed: number; itemsInserted: number };
   sales: { fetched: number; upserted: number };
   aftersales: { fetched: number; upserted: number };
+  custody?: {
+    totalStaffDevices: number;
+    activeBranchDevices: number;
+    excludedInactiveDevices: number;
+    excludedClosedBranchDevices: number;
+    totalActiveAccessories: number;
+    crossCheckDiffsResolved: number;
+    durationMs: number;
+  };
   ledger?: {
     asOfIso: string;
     postCutoffTransfers: number;
@@ -225,6 +236,7 @@ async function runShsAutoSyncWithToken(
     includeStaff?: boolean;
   }
 ): Promise<AutoSyncSummary> {
+  const runStartedMs = Date.now();
   const batchSize = Math.min(Math.max(opts?.batchSize ?? 50, 10), 100);
   const detailLimit = Math.min(Math.max(opts?.detailLimit ?? 25, 5), 50);
 
@@ -256,8 +268,10 @@ async function runShsAutoSyncWithToken(
     };
 
     // ── 1. Staff Roster Sync (Customer Management -> SCR&DSA) ──
+    let fetchedCrmStaff: CrmStaffMember[] | undefined;
     if (opts?.includeStaff !== false) {
       const crmStaff = await fetchCrmStaffList(token);
+      fetchedCrmStaff = crmStaff;
       summary.staff.fetched = crmStaff.length;
 
       const existingRoster = await loadAllRoster();
@@ -1094,11 +1108,35 @@ async function runShsAutoSyncWithToken(
       summary.aftersales.upserted
     );
 
-    // ── 6. Replay Live SHS Ledger (Ground Zero + Post-Cutoff CRM -> Wallets + inventory_units) ──
+    // ── 6. Live Bluetti CRM Custody Sync (Inventory Management + Staff Inventory Modals) ──
+    let custodyUpdated = false;
+    if (opts?.includeStaff !== false && Date.now() - runStartedMs < 35_000) {
+      try {
+        const custodySnap = await syncLiveCrmCustodySnapshot({
+          token,
+          crmStaff: fetchedCrmStaff,
+          syncInventoryUnits: true,
+        });
+        custodyUpdated = true;
+        summary.custody = {
+          totalStaffDevices: custodySnap.stats.totalStaffDevices,
+          activeBranchDevices: custodySnap.stats.activeBranchDevices,
+          excludedInactiveDevices: custodySnap.stats.excludedInactiveDevices,
+          excludedClosedBranchDevices: custodySnap.stats.excludedClosedBranchDevices,
+          totalActiveAccessories: custodySnap.stats.totalActiveAccessories,
+          crossCheckDiffsResolved: custodySnap.stats.crossCheckDiffsResolved,
+          durationMs: custodySnap.stats.durationMs,
+        };
+      } catch (custodyErr: any) {
+        console.error('Non-fatal live CRM custody sync warning:', custodyErr?.message || custodyErr);
+      }
+    }
+
+    // ── 7. Replay Live SHS Ledger (Historical Movements + Pre-warm Unified Snapshot) ──
     try {
-      const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: true });
-      // Pre-warm live branch snapshot in background cron when ledger changed so users never hit cold recompute
-      if (ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0) {
+      const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: !custodyUpdated });
+      if (custodyUpdated || ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0) {
+        await invalidateShsCloudSnapshots();
         await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => {});
       }
       summary.ledger = {

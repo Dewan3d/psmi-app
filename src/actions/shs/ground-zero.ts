@@ -12,8 +12,11 @@ import {
   canonicalizeGroundZeroBranch,
   canonicalizeSku,
   isAccessorySku,
+  isNonPaygoPowerStationSku,
   parseBranchSummaryExcel,
 } from '@/lib/shs/ground-zero-engine';
+import { isClosedShsBranch } from '@/lib/shs/branch-aliases';
+import { readLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 import { replayLiveShsLedger } from '@/lib/shs/live-ledger-engine';
 
 async function verifyAdminUser(actionName = 'groundZeroAdminAction'): Promise<{ ok: boolean; email?: string; error?: string }> {
@@ -94,6 +97,83 @@ function roleRank(role: string): number {
  * Non-branch / sample / unmapped serials go into `unclaimedSerials`.
  */
 async function computeLiveSerialsSnapshot(admin: ReturnType<typeof createAdminClient>) {
+  // PRIMARY SOURCE (Phase 2): Authoritative live Bluetti CRM Custody Snapshot
+  // (Active staff in active branches only; Inactive staff & Closed branches -> unclaimedList)
+  const crmLive = await readLiveCrmCustodySnapshot(admin);
+  if (crmLive && crmLive.devices.length > 0) {
+    const branchSkuMap = new Map<string, NumberedSerialEntry[]>();
+    const branchAccMap = new Map<string, number>();
+    const unclaimedList: Array<{
+      serial_number: string;
+      sku: string;
+      source_holder: string;
+      source_branch: string;
+      reason: string;
+    }> = [];
+
+    for (const dev of crmLive.devices) {
+      const sku = canonicalizeSku(dev.sku) || dev.sku;
+      const isHq = dev.branch.toLowerCase().includes('lagos hq') || dev.branch.toLowerCase() === 'hq';
+      if (isHq) continue;
+
+      if (dev.isClosedBranch || dev.branch === 'Unclaimed') {
+        unclaimedList.push({
+          serial_number: dev.sn,
+          sku,
+          source_holder: dev.holderName,
+          source_branch: dev.branch,
+          reason: `Closed / unallocated branch (${dev.branch}) in Bluetti CRM`,
+        });
+        continue;
+      }
+
+      if (!dev.isHolderActive) {
+        unclaimedList.push({
+          serial_number: dev.sn,
+          sku,
+          source_holder: dev.holderName,
+          source_branch: dev.branch,
+          reason: `Inactive (Abnormal) staff wallet in Bluetti CRM (${dev.branch})`,
+        });
+        continue;
+      }
+
+      const key = `${dev.branch}:::${sku}`;
+      const list = branchSkuMap.get(key) || [];
+      list.push({
+        num: 0,
+        sn: dev.sn,
+        holder: dev.holderName,
+        role: dev.holderRole,
+        source: dev.crmTypeName || 'CRM Live Custody',
+      });
+      branchSkuMap.set(key, list);
+    }
+
+    for (const [, list] of branchSkuMap.entries()) {
+      list.sort(
+        (a, b) =>
+          roleRank(a.role) - roleRank(b.role) ||
+          a.holder.localeCompare(b.holder) ||
+          a.sn.localeCompare(b.sn)
+      );
+      list.forEach((entry, idx) => {
+        entry.num = idx + 1;
+      });
+    }
+
+    for (const acc of crmLive.accessories) {
+      const isHq = acc.branch.toLowerCase().includes('lagos hq') || acc.branch.toLowerCase() === 'hq';
+      if (isHq || acc.isClosedBranch || !acc.isHolderActive || acc.branch === 'Unclaimed') continue;
+      const sku = canonicalizeSku(acc.sku) || acc.sku;
+      const key = `${acc.branch}:::${sku}`;
+      branchAccMap.set(key, (branchAccMap.get(key) || 0) + acc.quantity);
+    }
+
+    return { branchSkuMap, branchAccMap, unclaimedList, usedLiveCrm: true };
+  }
+
+  // FALLBACK: Historical transfer replay if live CRM custody has not synced yet
   // 1. Load staff roster (prefer active)
   const staffInfo = new Map<string, { branch: string; isUnclaimed: boolean; role: 'SCR' | 'TSE' | 'DSA' }>();
   for (let off = 0; ; off += 1000) {
@@ -351,7 +431,12 @@ async function computeLiveSerialsSnapshot(admin: ReturnType<typeof createAdminCl
     branchSkuMap.set(k, list);
   }
 
-  return { branchSkuMap, unclaimedList };
+  return {
+    branchSkuMap,
+    branchAccMap: undefined as Map<string, number> | undefined,
+    unclaimedList,
+    usedLiveCrm: false,
+  };
 }
 
 export async function getGroundZeroOverviewAction(): Promise<GroundZeroOverview> {
@@ -503,7 +588,7 @@ export async function importGroundZeroExcelAction(formData: FormData): Promise<{
       };
     }
 
-    const { branchSkuMap, unclaimedList } = await computeLiveSerialsSnapshot(admin);
+    const { branchSkuMap, branchAccMap, unclaimedList } = await computeLiveSerialsSnapshot(admin);
 
     const nowIso = new Date().toISOString();
     const baselineRows: any[] = [];
@@ -515,19 +600,22 @@ export async function importGroundZeroExcelAction(formData: FormData): Promise<{
 
     // 1. Process all Excel physical rows
     for (const item of parsed.items) {
+      if (isClosedShsBranch(item.branch) && item.physicalQty === 0) continue;
       const key = `${item.branch}:::${item.sku}`;
       seenKeys.add(key);
 
       if (!item.isSerialized) {
         accessories += 1;
+        const liveAccQty = branchAccMap ? (branchAccMap.get(key) ?? 0) : item.physicalQty;
+        const accVar = liveAccQty - item.physicalQty;
         baselineRows.push({
           branch: item.branch,
           sku: item.sku,
           is_serialized: false,
           physical_qty: item.physicalQty,
-          system_qty: item.physicalQty,
-          variance: 0,
-          status: 'MATCHED',
+          system_qty: liveAccQty,
+          variance: accVar,
+          status: accVar === 0 ? 'MATCHED' : accVar < 0 ? 'SHORTFALL' : 'SURPLUS',
           confirmed_serials: [],
           updated_at: nowIso,
         });
@@ -537,6 +625,23 @@ export async function importGroundZeroExcelAction(formData: FormData): Promise<{
       const serials = branchSkuMap.get(key) || [];
       const sysQty = serials.length;
       const physQty = item.physicalQty;
+
+      // Separate Non-PAYGO retail Power Stations (manually tracked in PSMI /sales) when 0 PAYGO CRM serials exist
+      if (sysQty === 0 && isNonPaygoPowerStationSku(item.sku)) {
+        baselineRows.push({
+          branch: item.branch,
+          sku: item.sku,
+          is_serialized: false,
+          physical_qty: physQty,
+          system_qty: 0,
+          variance: 0,
+          status: 'NON_PAYGO',
+          confirmed_serials: [],
+          updated_at: nowIso,
+        });
+        continue;
+      }
+
       const variance = sysQty - physQty;
       const status = variance === 0 ? 'MATCHED' : variance < 0 ? 'SHORTFALL' : 'SURPLUS';
 
@@ -557,11 +662,11 @@ export async function importGroundZeroExcelAction(formData: FormData): Promise<{
       });
     }
 
-    // 2. Also include any Branch x SKU where CRM has unsold serials (N > 0) but Excel physical count is 0 (SURPLUS)
+    // 2. Also include any Active Branch x SKU where Active CRM has unsold serials (N > 0) but Excel physical count is 0 (SURPLUS)
     for (const [key, serials] of branchSkuMap.entries()) {
       if (seenKeys.has(key) || serials.length === 0) continue;
       const [branch, sku] = key.split(':::');
-      if (isAccessorySku(sku)) continue;
+      if (isAccessorySku(sku) || isClosedShsBranch(branch)) continue;
       surpluses += 1;
       baselineRows.push({
         branch,
@@ -1297,4 +1402,174 @@ export async function resolveSerialGuardAlertAction(
 
   revalidatePath('/shs/ground-zero');
   return { success: true, message: `Alert marked as ${status}.` };
+}
+
+/**
+ * Re-reconciles the existing physical stock rows in `ground_zero_baseline`
+ * against the latest live Active Bluetti CRM custody snapshot (excluding
+ * Inactive/Abnormal staff, Closed Branches, and Non-PAYGO retail Power Stations).
+ */
+export async function refreshGroundZeroLiveCrmAction(): Promise<{
+  success: boolean;
+  message: string;
+}> {
+  const auth = await verifyAdminUser('refreshGroundZeroLiveCrm');
+  if (!auth.ok) return { success: false, message: auth.error || 'Unauthorized' };
+
+  const admin = createAdminClient();
+  const { data: cfg } = await admin
+    .from('ground_zero_config')
+    .select('is_locked')
+    .eq('id', 'default')
+    .maybeSingle();
+
+  if (cfg?.is_locked) {
+    return {
+      success: false,
+      message: 'Ground Zero Baseline is LOCKED. Unlock it first to refresh against live CRM.',
+    };
+  }
+
+  const { branchSkuMap, branchAccMap, unclaimedList, usedLiveCrm } =
+    await computeLiveSerialsSnapshot(admin);
+
+  if (!usedLiveCrm) {
+    return {
+      success: false,
+      message: 'Live Bluetti CRM custody snapshot has not synced yet. Run Auto-Sync first.',
+    };
+  }
+
+  // Load current physical baseline rows
+  const existingRows: any[] = [];
+  for (let off = 0; ; off += 1000) {
+    const { data } = await admin
+      .from('ground_zero_baseline')
+      .select('branch, sku, is_serialized, physical_qty')
+      .range(off, off + 999);
+    if (!data || data.length === 0) break;
+    existingRows.push(...data);
+    if (data.length < 1000) break;
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedRows: any[] = [];
+  const seenKeys = new Set<string>();
+  let matched = 0;
+  let shortfalls = 0;
+  let surpluses = 0;
+  let nonPaygo = 0;
+
+  for (const r of existingRows) {
+    const canon = canonicalizeGroundZeroBranch(r.branch);
+    const branch = !canon.isUnclaimed ? canon.branch : String(r.branch || '').trim();
+    const sku = canonicalizeSku(r.sku);
+    if (!branch || !sku) continue;
+    if (isClosedShsBranch(branch) && Number(r.physical_qty || 0) === 0) continue;
+
+    const key = `${branch}:::${sku}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const physQty = Number(r.physical_qty || 0);
+    if (isAccessorySku(sku)) {
+      const liveAccQty = branchAccMap ? (branchAccMap.get(key) ?? 0) : physQty;
+      const variance = liveAccQty - physQty;
+      updatedRows.push({
+        branch,
+        sku,
+        is_serialized: false,
+        physical_qty: physQty,
+        system_qty: liveAccQty,
+        variance,
+        status: variance === 0 ? 'MATCHED' : variance < 0 ? 'SHORTFALL' : 'SURPLUS',
+        confirmed_serials: [],
+        updated_at: nowIso,
+      });
+      continue;
+    }
+
+    const serials = branchSkuMap.get(key) || [];
+    const sysQty = serials.length;
+
+    if (sysQty === 0 && isNonPaygoPowerStationSku(sku)) {
+      nonPaygo += 1;
+      updatedRows.push({
+        branch,
+        sku,
+        is_serialized: false,
+        physical_qty: physQty,
+        system_qty: 0,
+        variance: 0,
+        status: 'NON_PAYGO',
+        confirmed_serials: [],
+        updated_at: nowIso,
+      });
+      continue;
+    }
+
+    const variance = sysQty - physQty;
+    const status = variance === 0 ? 'MATCHED' : variance < 0 ? 'SHORTFALL' : 'SURPLUS';
+    if (status === 'MATCHED') matched += 1;
+    else if (status === 'SHORTFALL') shortfalls += 1;
+    else surpluses += 1;
+
+    updatedRows.push({
+      branch,
+      sku,
+      is_serialized: true,
+      physical_qty: physQty,
+      system_qty: sysQty,
+      variance,
+      status,
+      confirmed_serials: serials,
+      updated_at: nowIso,
+    });
+  }
+
+  // Add any Active Branch x SKU holding serials in live CRM that had 0 physical rows
+  for (const [key, serials] of branchSkuMap.entries()) {
+    if (seenKeys.has(key) || serials.length === 0) continue;
+    const [branch, sku] = key.split(':::');
+    if (isAccessorySku(sku) || isClosedShsBranch(branch)) continue;
+    surpluses += 1;
+    updatedRows.push({
+      branch,
+      sku,
+      is_serialized: true,
+      physical_qty: 0,
+      system_qty: serials.length,
+      variance: serials.length,
+      status: 'SURPLUS',
+      confirmed_serials: serials,
+      updated_at: nowIso,
+    });
+  }
+
+  await admin.from('ground_zero_baseline').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+  for (let i = 0; i < updatedRows.length; i += 200) {
+    await admin
+      .from('ground_zero_baseline')
+      .upsert(updatedRows.slice(i, i + 200), { onConflict: 'branch,sku' });
+  }
+
+  // Refresh unclaimed pool with inactive-staff & closed-branch serials
+  if (unclaimedList.length > 0) {
+    const payloads = unclaimedList.map((u) => ({
+      ...u,
+      status: 'UNCLAIMED',
+      updated_at: nowIso,
+    }));
+    for (let i = 0; i < payloads.length; i += 200) {
+      await admin
+        .from('ground_zero_unclaimed')
+        .upsert(payloads.slice(i, i + 200), { onConflict: 'serial_number' });
+    }
+  }
+
+  revalidatePath('/shs/ground-zero');
+  return {
+    success: true,
+    message: `Reconciled against Live Active Bluetti CRM: ${matched} matched, ${surpluses} surpluses, ${shortfalls} shortfalls, ${nonPaygo} non-PAYGO power stations separated, ${unclaimedList.length} inactive/closed-branch serials isolated.`,
+  };
 }

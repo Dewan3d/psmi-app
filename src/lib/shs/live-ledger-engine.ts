@@ -20,6 +20,7 @@ import {
   isAccessorySku,
 } from '@/lib/shs/ground-zero-engine';
 import { isClosedShsBranch, normalizeShsBranchName } from '@/lib/shs/branch-aliases';
+import { readLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 import type {
   BranchCustodianDetail,
   BranchCustodyInspectorData,
@@ -1567,9 +1568,10 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
   const admin = createAdminClient();
 
   // Deterministic primary-key tiebreakers on EVERY paginated query prevent page overlaps/drops!
-  const [{ data: gzConfig }, movements, roster, prodsRes, allPaidSales, allAftersales] =
+  const [{ data: gzConfig }, crmLiveCustody, movements, roster, prodsRes, allPaidSales, allAftersales] =
     await Promise.all([
       admin.from('ground_zero_config').select('as_of_date, source_filename, updated_at').eq('id', 'default').maybeSingle(),
+      readLiveCrmCustodySnapshot(admin),
       fetchAllParallel(
         (from, to) =>
           admin
@@ -1615,7 +1617,9 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
       ),
     ]);
 
-  if (movements.length === 0) {
+  const hasLiveCrmCustody = Boolean(crmLiveCustody && crmLiveCustody.devices.length > 0);
+
+  if (!hasLiveCrmCustody && movements.length === 0) {
     return {
       hasLiveData: false,
       asOfIso: gzConfig ? resolveGroundZeroCutoffIso(gzConfig) : null,
@@ -1690,14 +1694,16 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
     defectiveByBranch.set(bCanon.branch, list);
   }
 
-  // Aggregate live holdings per (branch, staffId) from staff_wallet_movements
+  // Aggregate live holdings per (branch, staffId):
+  // PRIMARY SOURCE (Phase 2): Authoritative live Bluetti CRM Custody Snapshot (Inventory Management + Staff Inventory Modal + partsPage).
+  // FALLBACK: Replayed `staff_wallet_movements` if live CRM custody has not synced yet.
   interface StaffAccState {
     staffId: string;
     name: string;
     role: 'SCR' | 'TSE' | 'DSA' | 'TRANSIT';
     isStore: boolean;
     isActive: boolean;
-    serials: Map<string, { qty: number; sku: string; allotNo: string; receivedDate: string }>;
+    serials: Map<string, { qty: number; sku: string; paygoNo: string | null; allotNo: string; receivedDate: string }>;
     accessories: Map<string, number>;
     rawInboundUnits: number;
     deductedSalesCount: number;
@@ -1705,57 +1711,134 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
 
   const branchStaffMap = new Map<string, Map<string, StaffAccState>>();
 
-  for (const m of movements) {
-    const bCanon = canonicalizeGroundZeroBranch(m.branch);
-    if (bCanon.isUnclaimed || isHqEntity(bCanon.branch)) continue;
-    const branch = bCanon.branch;
-
-    let staffMap = branchStaffMap.get(branch);
-    if (!staffMap) {
-      staffMap = new Map();
-      branchStaffMap.set(branch, staffMap);
-    }
-
-    let st = staffMap.get(m.staff_id);
-    if (!st) {
-      const rosterRec =
-        rosterById.get(m.staff_id) ||
-        rosterByNameBranch.get(`${normStr(m.staff_name)}:::${normStr(branch)}`);
-      const isStore = String(m.staff_id || '').startsWith('BRANCH_STORE:') || m.staff_role === 'BRANCH_STORE';
-      const isActive = isStore || rosterRec?.is_active !== false;
-      st = {
-        staffId: m.staff_id,
-        name: isStore ? `${branch} — Branch Store` : rosterRec?.staff_name || m.staff_name,
-        role: mapCustodianRole(rosterRec?.role || m.staff_role),
-        isStore,
-        isActive,
-        serials: new Map(),
-        accessories: new Map(),
-        rawInboundUnits: 0,
-        deductedSalesCount: 0,
-      };
-      staffMap.set(m.staff_id, st);
-    }
-
-    const sku = canonicalizeSku(m.sku);
-    const delta = Number(m.qty_delta || 0);
-
-    if (m.is_serialized && m.serial_number) {
-      const sn = String(m.serial_number).trim().toUpperCase();
-      const prev = st.serials.get(sn);
-      const refMatch = String(m.source_ref || '').split(':')[1] || m.event_type;
-      st.serials.set(sn, {
-        qty: (prev?.qty || 0) + delta,
-        sku: sku || prev?.sku || 'UNKNOWN',
-        allotNo: delta > 0 ? refMatch : prev?.allotNo || refMatch,
-        receivedDate: delta > 0 ? m.event_at : prev?.receivedDate || m.event_at,
-      });
-      if (delta > 0) st.rawInboundUnits += delta;
+  if (hasLiveCrmCustody && crmLiveCustody) {
+    // Count post-cutoff deducted sales per staffId for reference display
+    const salesCountByStaff = new Map<string, number>();
+    for (const m of movements) {
       if (m.event_type === 'CRM_SALE' || m.event_type === 'CRM_REPLACEMENT') {
-        st.deductedSalesCount += Math.abs(delta);
+        salesCountByStaff.set(
+          m.staff_id,
+          (salesCountByStaff.get(m.staff_id) || 0) + Math.abs(Number(m.qty_delta || 0))
+        );
       }
-    } else if (sku) {
-      st.accessories.set(sku, (st.accessories.get(sku) || 0) + delta);
+    }
+
+    const ensureCrmStaffState = (
+      branch: string,
+      staffId: string,
+      name: string,
+      role: 'SCR' | 'TSE' | 'DSA',
+      isActive: boolean
+    ) => {
+      let staffMap = branchStaffMap.get(branch);
+      if (!staffMap) {
+        staffMap = new Map();
+        branchStaffMap.set(branch, staffMap);
+      }
+      let st = staffMap.get(staffId);
+      if (!st) {
+        st = {
+          staffId,
+          name,
+          role,
+          isStore: false,
+          isActive,
+          serials: new Map(),
+          accessories: new Map(),
+          rawInboundUnits: 0,
+          deductedSalesCount: salesCountByStaff.get(staffId) || 0,
+        };
+        staffMap.set(staffId, st);
+      }
+      return st;
+    };
+
+    for (const dev of crmLiveCustody.devices) {
+      if (!dev.branch || dev.branch === 'Unclaimed' || isHqEntity(dev.branch)) continue;
+      const st = ensureCrmStaffState(
+        dev.branch,
+        dev.holderCode || dev.holderUid,
+        dev.holderName,
+        dev.holderRole,
+        dev.isHolderActive
+      );
+      const snKey = dev.sn.trim().toUpperCase();
+      st.serials.set(snKey, {
+        qty: 1,
+        sku: canonicalizeSku(dev.sku) || dev.sku,
+        paygoNo: dev.paygoNo || null,
+        allotNo: dev.crmTypeName || 'CRM Live Custody',
+        receivedDate: dev.receivedDate || crmLiveCustody.syncedAt,
+      });
+      st.rawInboundUnits += 1;
+    }
+
+    for (const acc of crmLiveCustody.accessories) {
+      if (!acc.branch || acc.branch === 'Unclaimed' || isHqEntity(acc.branch)) continue;
+      const st = ensureCrmStaffState(
+        acc.branch,
+        acc.holderCode || acc.holderUid,
+        acc.holderName,
+        acc.holderRole,
+        acc.isHolderActive
+      );
+      const sku = canonicalizeSku(acc.sku) || acc.sku;
+      st.accessories.set(sku, (st.accessories.get(sku) || 0) + acc.quantity);
+    }
+  } else {
+    for (const m of movements) {
+      const bCanon = canonicalizeGroundZeroBranch(m.branch);
+      if (bCanon.isUnclaimed || isHqEntity(bCanon.branch)) continue;
+      const branch = bCanon.branch;
+
+      let staffMap = branchStaffMap.get(branch);
+      if (!staffMap) {
+        staffMap = new Map();
+        branchStaffMap.set(branch, staffMap);
+      }
+
+      let st = staffMap.get(m.staff_id);
+      if (!st) {
+        const rosterRec =
+          rosterById.get(m.staff_id) ||
+          rosterByNameBranch.get(`${normStr(m.staff_name)}:::${normStr(branch)}`);
+        const isStore = String(m.staff_id || '').startsWith('BRANCH_STORE:') || m.staff_role === 'BRANCH_STORE';
+        const isActive = isStore || rosterRec?.is_active !== false;
+        st = {
+          staffId: m.staff_id,
+          name: isStore ? `${branch} — Branch Store` : rosterRec?.staff_name || m.staff_name,
+          role: mapCustodianRole(rosterRec?.role || m.staff_role),
+          isStore,
+          isActive,
+          serials: new Map(),
+          accessories: new Map(),
+          rawInboundUnits: 0,
+          deductedSalesCount: 0,
+        };
+        staffMap.set(m.staff_id, st);
+      }
+
+      const sku = canonicalizeSku(m.sku);
+      const delta = Number(m.qty_delta || 0);
+
+      if (m.is_serialized && m.serial_number) {
+        const sn = String(m.serial_number).trim().toUpperCase();
+        const prev = st.serials.get(sn);
+        const refMatch = String(m.source_ref || '').split(':')[1] || m.event_type;
+        st.serials.set(sn, {
+          qty: (prev?.qty || 0) + delta,
+          sku: sku || prev?.sku || 'UNKNOWN',
+          paygoNo: prev?.paygoNo || null,
+          allotNo: delta > 0 ? refMatch : prev?.allotNo || refMatch,
+          receivedDate: delta > 0 ? m.event_at : prev?.receivedDate || m.event_at,
+        });
+        if (delta > 0) st.rawInboundUnits += delta;
+        if (m.event_type === 'CRM_SALE' || m.event_type === 'CRM_REPLACEMENT') {
+          st.deductedSalesCount += Math.abs(delta);
+        }
+      } else if (sku) {
+        st.accessories.set(sku, (st.accessories.get(sku) || 0) + delta);
+      }
     }
   }
 
@@ -1791,7 +1874,7 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
         if (info.qty > 0) {
           activeDevices.push({
             sn,
-            paygo_no: null,
+            paygo_no: info.paygoNo ?? null,
             sku: info.sku,
             label: getLiveSkuLabel(info.sku, productNames),
             allot_no: info.allotNo,

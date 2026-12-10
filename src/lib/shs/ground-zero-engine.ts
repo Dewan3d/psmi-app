@@ -54,6 +54,31 @@ export function isAccessorySku(rawSku: string | null | undefined): boolean {
   return false;
 }
 
+/**
+ * Identifies non-PAYGO retail Power Stations sold via normal payment transactions
+ * (manually recorded in PSMI `/sales` rather than Bluetti PAYGO CRM).
+ * Excludes PAYGO variants ending in `-P0`.
+ */
+export function isNonPaygoPowerStationSku(rawSku: string | null | undefined): boolean {
+  const s = canonicalizeSku(rawSku);
+  if (!s || isAccessorySku(s)) return false;
+  if (s.endsWith('-P0')) return false;
+  return (
+    s.includes('EB3A') ||
+    s.includes('AC70P') ||
+    s.includes('AC300') ||
+    s.includes('B300') ||
+    s.includes('AC500') ||
+    s.includes('AC200') ||
+    s.includes('EB240') ||
+    s.includes('EL100V2') ||
+    s.includes('PR200V2') ||
+    s.includes('PB200') ||
+    s.includes('P-B500') ||
+    s.includes('EP500')
+  );
+}
+
 export function canonicalizeGroundZeroBranch(
   rawBranch: string | null | undefined,
   dateStr?: string | null

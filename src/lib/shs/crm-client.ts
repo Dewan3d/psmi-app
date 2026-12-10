@@ -15,6 +15,9 @@ const ALLOT_PAGE_ENDPOINT = `${CRM_BASE}/repertory/allot/page`;
 const SALES_PAGE_ENDPOINT = `${CRM_BASE}/order/page`;
 const AFTERSALES_PAGE_ENDPOINT = `${CRM_BASE}/afterSalesManage/page`;
 const STAFF_PAGE_ENDPOINT = `${CRM_BASE}/userCustomer/page`;
+const REPERTORY_MANAGER_PAGE_ENDPOINT = `${CRM_BASE}/site/repertory/manager/getPage`;
+const MINE_REPERTORY_PAGE_ENDPOINT = `${CRM_BASE}/userCustomer/getMineRepertoryPage`;
+const CUSTOMER_PARTS_PAGE_ENDPOINT = `${CRM_BASE}/userCustomer/partsPage`;
 
 /**
  * Pure-HTTP 2-step Bluetti SSO login (Vercel-safe, zero browser/Playwright).
@@ -657,4 +660,193 @@ export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]
   }
 
   return Array.from(byKey.values());
+}
+
+// ── 6. Live CRM Master Device Inventory (Stock Management -> Inventory Management) ──
+export interface CrmRepertoryDeviceRow {
+  sn: string;
+  sku: string;
+  product: string;
+  payGoNo: string;
+  type: number;
+  typeName: string;
+  deviceTypeName: string;
+  holderUid: string;
+  ownerName: string;
+  facilitatorUid: string;
+  facilitatorName: string;
+  salesHolder: string;
+  orderNo: string;
+  daysHeld: number;
+  creTime: string;
+}
+
+export async function fetchCrmRepertoryByType(
+  token: string,
+  type: number,
+  pageSize = 500
+): Promise<{ rows: CrmRepertoryDeviceRow[]; total: number }> {
+  const fetchPage = async (pageNo: number) => {
+    const res = await fetch(REPERTORY_MANAGER_PAGE_ENDPOINT, {
+      method: 'POST',
+      headers: buildCrmHeaders(token, true),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({
+        condition: '',
+        deviceType: '',
+        dotId: '',
+        endTime: '',
+        facilitator: '',
+        pageNo,
+        pageSize,
+        payGoNo: '',
+        product: '',
+        salesHolder: '',
+        sku: '',
+        sn: '',
+        startTime: '',
+        type,
+      }),
+    });
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    if (!res.ok || !body?.data) {
+      return { content: [] as any[], totalElements: 0, totalPages: 1 };
+    }
+    return {
+      content: (body.data.content || []) as any[],
+      totalElements: Number(body.data.totalElements || 0),
+      totalPages: Number(body.data.totalPages || 1),
+    };
+  };
+
+  const first = await fetchPage(1);
+  const allRaw: any[] = [...first.content];
+  const totalPages = Math.min(first.totalPages, 25);
+
+  for (let p = 2; p <= totalPages; p += 4) {
+    const batch: number[] = [];
+    for (let k = p; k < p + 4 && k <= totalPages; k++) batch.push(k);
+    const pages = await Promise.all(batch.map((n) => fetchPage(n)));
+    for (const pg of pages) allRaw.push(...pg.content);
+  }
+
+  const rows: CrmRepertoryDeviceRow[] = allRaw
+    .map((d) => ({
+      sn: String(d.sn || '').trim(),
+      sku: String(d.sku || '').trim(),
+      product: String(d.product || '').trim(),
+      payGoNo: String(d.payGoNo || '').trim(),
+      type: Number(d.type ?? type),
+      typeName: String(d.typeName || '').trim(),
+      deviceTypeName: String(d.deviceTypeName || '').trim(),
+      holderUid: String(d.holder || '').trim(),
+      ownerName: String(d.ownerName || '').trim(),
+      facilitatorUid: String(d.facilitator || '').trim(),
+      facilitatorName: String(d.facilitatorName || '').trim(),
+      salesHolder: String(d.salesHolder || '').trim(),
+      orderNo: String(d.orderNo || '').trim(),
+      daysHeld: Number(d.daysHeld || 0),
+      creTime: String(d.creTime || '').trim(),
+    }))
+    .filter((r) => Boolean(r.sn));
+
+  return { rows, total: first.totalElements || rows.length };
+}
+
+// ── 7. Live Per-Staff PAYGO Wallet (SCR & DSA -> Inventory Modal) ──
+export interface CrmStaffWalletDevice {
+  sn: string;
+  sku: string;
+  payGoNo: string;
+  daysHeld: number;
+  modTime: string;
+  creTime: string;
+  type: number;
+  condition: number;
+}
+
+export async function fetchCrmStaffMineRepertory(
+  token: string,
+  uid: string
+): Promise<CrmStaffWalletDevice[]> {
+  if (!uid) return [];
+  const fetchPage = async (pageNo: number) => {
+    const res = await fetch(MINE_REPERTORY_PAGE_ENDPOINT, {
+      method: 'POST',
+      headers: buildCrmHeaders(token, true),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ uid, pageNo, pageSize: 200 }),
+    });
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    if (!res.ok || !body?.data) return { content: [] as any[], totalPages: 1 };
+    return {
+      content: (body.data.content || []) as any[],
+      totalPages: Number(body.data.totalPages || 1),
+    };
+  };
+
+  const first = await fetchPage(1);
+  const allRaw: any[] = [...first.content];
+  const totalPages = Math.min(first.totalPages, 15);
+  for (let p = 2; p <= totalPages; p += 3) {
+    const batch: number[] = [];
+    for (let k = p; k < p + 3 && k <= totalPages; k++) batch.push(k);
+    const pages = await Promise.all(batch.map((n) => fetchPage(n)));
+    for (const pg of pages) allRaw.push(...pg.content);
+  }
+
+  return allRaw
+    .map((d) => ({
+      sn: String(d.sn || '').trim(),
+      sku: String(d.sku || '').trim(),
+      payGoNo: String(d.payGoNo || '').trim(),
+      daysHeld: Number(d.daysHeld || 0),
+      modTime: String(d.modTime || '').trim(),
+      creTime: String(d.creTime || '').trim(),
+      type: Number(d.type ?? 0),
+      condition: Number(d.condition ?? 0),
+    }))
+    .filter((d) => Boolean(d.sn));
+}
+
+// ── 8. Live Per-Staff Accessories Wallet (SCR & DSA -> Inventory Modal -> partsPage) ──
+export interface CrmStaffAccessoryRow {
+  sku: string;
+  quantity: number;
+}
+
+export async function fetchCrmStaffParts(
+  token: string,
+  uid: string
+): Promise<CrmStaffAccessoryRow[]> {
+  if (!uid) return [];
+  try {
+    const res = await fetch(CUSTOMER_PARTS_PAGE_ENDPOINT, {
+      method: 'POST',
+      headers: buildCrmHeaders(token, true),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ uid, pageNo: 1, pageSize: 100 }),
+    });
+    const body = res.ok ? await res.json() : null;
+    checkAuthFailure(res, body);
+    if (!res.ok || !body?.data) return [];
+    const content: any[] = body.data.content || [];
+    const bySku = new Map<string, number>();
+    for (const r of content) {
+      const sku = String(r.sku || '').trim().toUpperCase();
+      const qty = Number(r.number ?? r.quantity ?? 0);
+      if (sku && qty > 0) {
+        bySku.set(sku, (bySku.get(sku) || 0) + qty);
+      }
+    }
+    return Array.from(bySku.entries()).map(([sku, quantity]) => ({ sku, quantity }));
+  } catch (err) {
+    if (err instanceof CrmAuthError) throw err;
+    return [];
+  }
 }
