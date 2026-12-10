@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'crypto';
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { runShsAutoSync } from '@/lib/shs/auto-sync-engine';
 
 export const dynamic = 'force-dynamic';
@@ -45,15 +45,49 @@ async function handleSync(req: NextRequest) {
     ? Math.max(1, Math.min(100, Math.floor(rawDetailLimit)))
     : 25;
   const includeStaff = req.nextUrl.searchParams.get('includeStaff') !== 'false';
+  const waitForCompletion = req.nextUrl.searchParams.get('sync') === 'true';
 
-  const result = await runShsAutoSync({
-    batchSize,
-    detailLimit,
-    includeStaff,
+  if (waitForCompletion) {
+    const result = await runShsAutoSync({
+      batchSize,
+      detailLimit,
+      includeStaff,
+    });
+
+    const status = result.success ? 200 : result.needsTokenRefresh ? 401 : 500;
+    return NextResponse.json(result, { status });
+  }
+
+  // Return 200 OK immediately so cron runners with a 30s HTTP timeout (e.g. cron-job.org)
+  // never time out, while Vercel keeps the serverless function alive via Next.js after()
+  // up to maxDuration (60s) to finish all 5 CRM pipelines + ledger replay.
+  const startedAt = new Date().toISOString();
+  after(async () => {
+    try {
+      const result = await runShsAutoSync({
+        batchSize,
+        detailLimit,
+        includeStaff,
+      });
+      if (!result.success) {
+        console.error('[SHS Auto-Sync] Background run reported failure:', result.error);
+      }
+    } catch (err) {
+      console.error('[SHS Auto-Sync] Unhandled background error:', err);
+    }
   });
 
-  const status = result.success ? 200 : result.needsTokenRefresh ? 401 : 500;
-  return NextResponse.json(result, { status });
+  return NextResponse.json(
+    {
+      success: true,
+      queued: true,
+      batchSize,
+      detailLimit,
+      includeStaff,
+      startedAt,
+    },
+    { status: 200 }
+  );
 }
 
 export async function GET(req: NextRequest) {
