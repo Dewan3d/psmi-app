@@ -748,7 +748,8 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
 
   const serials = (items || []).map((i: any) => i.serial_number);
 
-  // 3. Update inventory units to IN_BRANCH at destination branch (in chunks of 200 to handle 1,000+ units cleanly)
+  // 3. Update only in-transit / warehouse / reserved units to IN_BRANCH at destination branch
+  //    (never overwrite units that are already SOLD, REPOSSESSED, or DAMAGED_REPAIR)
   if (serials.length > 0) {
     const updatePayload: { status: 'IN_BRANCH'; location_id?: string } = {
       status: 'IN_BRANCH',
@@ -763,7 +764,8 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
       const { error: unitsError } = await supabase
         .from('inventory_units')
         .update(updatePayload)
-        .in('serial_number', chunk);
+        .in('serial_number', chunk)
+        .in('status', ['IN_TRANSIT', 'RESERVED', 'IN_WAREHOUSE']);
 
       if (unitsError) {
         return { error: `Failed to update inventory unit status: ${unitsError.message}` };
@@ -788,6 +790,115 @@ export async function markTransferDelivered(transactionId: string): Promise<{ er
   } catch {}
 
   return { error: null };
+}
+
+// ── Bulk mark all unverified Branch Transfers (TB) as Stock Delivered ────────
+export async function markAllTransfersDelivered(): Promise<{
+  deliveredCount: number;
+  unitsUpdated: number;
+  error: string | null;
+}> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    actionName: 'markAllTransfersDelivered',
+    resourceTable: 'transactions',
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { deliveredCount: 0, unitsUpdated: 0, error: auth.error };
+  }
+
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = await createClient();
+  }
+
+  const { data: pendingTxns, error: fetchErr } = await supabase
+    .from('transactions')
+    .select('id, to_location_id')
+    .eq('type', 'OUTBOUND')
+    .eq('route', 'TB')
+    .eq('verified', false)
+    .limit(1000);
+
+  if (fetchErr) {
+    return { deliveredCount: 0, unitsUpdated: 0, error: fetchErr.message };
+  }
+
+  const txns = pendingTxns || [];
+  if (txns.length === 0) {
+    return { deliveredCount: 0, unitsUpdated: 0, error: null };
+  }
+
+  let deliveredCount = 0;
+  let unitsUpdated = 0;
+
+  for (const txn of txns) {
+    const serials: string[] = [];
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data: items, error: itemsErr } = await supabase
+        .from('transaction_items')
+        .select('serial_number')
+        .eq('transaction_id', txn.id)
+        .range(from, from + pageSize - 1);
+
+      if (itemsErr) {
+        return { deliveredCount, unitsUpdated, error: itemsErr.message };
+      }
+      if (!items || items.length === 0) break;
+      for (const it of items) {
+        if (it.serial_number) serials.push(it.serial_number);
+      }
+      if (items.length < pageSize) break;
+      from += pageSize;
+    }
+
+    if (serials.length > 0) {
+      const updatePayload: { status: 'IN_BRANCH'; location_id?: string } = {
+        status: 'IN_BRANCH',
+      };
+      if (txn.to_location_id) {
+        updatePayload.location_id = txn.to_location_id;
+      }
+
+      for (let i = 0; i < serials.length; i += 200) {
+        const chunk = serials.slice(i, i + 200);
+        const { data: updatedRows, error: updErr } = await supabase
+          .from('inventory_units')
+          .update(updatePayload)
+          .in('serial_number', chunk)
+          .in('status', ['IN_TRANSIT', 'RESERVED', 'IN_WAREHOUSE'])
+          .select('serial_number');
+
+        if (updErr) {
+          return { deliveredCount, unitsUpdated, error: updErr.message };
+        }
+        unitsUpdated += updatedRows?.length || 0;
+      }
+    }
+
+    const { error: txnUpdErr } = await supabase
+      .from('transactions')
+      .update({ verified: true })
+      .eq('id', txn.id);
+
+    if (txnUpdErr) {
+      return { deliveredCount, unitsUpdated, error: txnUpdErr.message };
+    }
+    deliveredCount += 1;
+  }
+
+  try {
+    revalidatePath('/outbound');
+    revalidatePath('/inventory');
+    revalidatePath('/');
+  } catch {}
+
+  return { deliveredCount, unitsUpdated, error: null };
 }
 
 export interface OutboundDetailItem {

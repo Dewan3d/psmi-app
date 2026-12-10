@@ -839,6 +839,7 @@ async function processSingleHqAllotmentToPsmi(params: {
       to_location_id: toBranchLoc.id,
       user_id: actorUserId,
       notes: `SHS Approved Outbound via Allotment #${allotNo}`,
+      verified: true,
       created_at: createdAtIso,
     })
     .select('id')

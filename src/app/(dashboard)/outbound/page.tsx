@@ -44,7 +44,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-import { reserveUnits, createOutboundTransaction, getFifoSerialsForQuantity, deleteOutboundTransaction, markTransferDelivered } from '@/actions/outbound';
+import { reserveUnits, createOutboundTransaction, getFifoSerialsForQuantity, deleteOutboundTransaction, markTransferDelivered, markAllTransfersDelivered } from '@/actions/outbound';
 import {
   uploadMultipleVerificationDocs,
   deleteVerificationDoc,
@@ -2013,7 +2013,8 @@ function NewOutboundModal({
 
 // ── Main Page ─────────────────────────────────────────────────
 export default function OutboundPage() {
-  const { isViewer } = useUser();
+  const { isViewer, isAdmin, role } = useUser();
+  const canBulkDeliver = isAdmin || role === 'WAREHOUSE_MANAGER';
   const { getActiveProgress, activeJobs } = useOutboundProgress();
   const [transactions, setTransactions] = useState<OutboundSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2022,6 +2023,8 @@ export default function OutboundPage() {
   const [verifyTarget, setVerifyTarget] = useState<{ id: string; tracking: string | null } | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<OutboundSummary | null>(null);
   const [isDeliveryLoading, setIsDeliveryLoading] = useState(false);
+  const [showBulkDeliverConfirm, setShowBulkDeliverConfirm] = useState(false);
+  const [isBulkDeliverLoading, setIsBulkDeliverLoading] = useState(false);
   const [deliveryFeedback, setDeliveryFeedback] = useState<{
     isOpen: boolean;
     type: 'success' | 'error';
@@ -2064,6 +2067,10 @@ export default function OutboundPage() {
 
   const needsWaybillCount = useMemo(() => {
     return transactions.filter((t) => !t.is_donation && !t.verified && (t.route === 'B2B' || t.route === 'B2C')).length;
+  }, [transactions]);
+
+  const inTransitTbCount = useMemo(() => {
+    return transactions.filter((t) => !t.is_donation && !t.verified && t.route === 'TB').length;
   }, [transactions]);
 
   // Smooth page change handler with Apple-style fluid animation
@@ -2274,6 +2281,40 @@ export default function OutboundPage() {
     }
   }
 
+  async function handleConfirmBulkDelivery() {
+    setIsBulkDeliverLoading(true);
+    try {
+      const res = await markAllTransfersDelivered();
+      setIsBulkDeliverLoading(false);
+      setShowBulkDeliverConfirm(false);
+      if (res.error) {
+        setDeliveryFeedback({
+          isOpen: true,
+          type: 'error',
+          title: 'Bulk Delivery Failed',
+          message: res.error,
+        });
+      } else {
+        setDeliveryFeedback({
+          isOpen: true,
+          type: 'success',
+          title: 'All Branch Transfers Delivered',
+          message: `Marked ${res.deliveredCount} branch transfer(s) as Stock Delivered (${res.unitsUpdated.toLocaleString()} in-transit unit(s) moved to branch inventory).`,
+        });
+        await fetchTransactions();
+      }
+    } catch (err: any) {
+      setIsBulkDeliverLoading(false);
+      setShowBulkDeliverConfirm(false);
+      setDeliveryFeedback({
+        isOpen: true,
+        type: 'error',
+        title: 'Bulk Delivery Error',
+        message: err?.message || 'An unexpected error occurred while marking transfers delivered.',
+      });
+    }
+  }
+
   useEffect(() => { fetchTransactions(); }, []);
 
   // Live refetch while background outbound batches are committing
@@ -2342,6 +2383,31 @@ export default function OutboundPage() {
           confirmText="Yes, Mark Stock Delivered"
         />
       )}
+
+      {/* Confirm Bulk Mark All Delivered Modal */}
+      <ConfirmModal
+        isOpen={showBulkDeliverConfirm}
+        onClose={() => !isBulkDeliverLoading && setShowBulkDeliverConfirm(false)}
+        onConfirm={handleConfirmBulkDelivery}
+        isLoading={isBulkDeliverLoading}
+        isDestructive={false}
+        title="Mark All Branch Transfers as Delivered"
+        icon={<PackageCheck className="w-6 h-6 text-emerald-600" />}
+        message={
+          <div className="space-y-3">
+            <p className="text-sm text-slate-700">
+              Are you sure you want to mark all{' '}
+              <strong className="text-slate-900">{inTransitTbCount}</strong> pending branch transfer(s) as{' '}
+              <strong className="text-emerald-700 font-semibold">Stock Delivered</strong>?
+            </p>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Any units still in <span className="font-mono text-blue-600 font-medium">IN_TRANSIT</span> will move to{' '}
+              <span className="font-mono text-emerald-600 font-medium">IN_BRANCH</span> at their destination branches. Units already marked SOLD or REPOSSESSED are left untouched.
+            </p>
+          </div>
+        }
+        confirmText={`Yes, Mark All ${inTransitTbCount} Delivered`}
+      />
 
       {/* Stock Delivery Feedback Modal */}
       {deliveryFeedback && (
@@ -2661,6 +2727,19 @@ export default function OutboundPage() {
               >
                 Verified / Delivered
               </button>
+
+              {canBulkDeliver && inTransitTbCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowBulkDeliverConfirm(true)}
+                  disabled={isBulkDeliverLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  title="Mark all In Transit branch transfers as Stock Delivered"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Mark All Delivered ({inTransitTbCount})</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-2">
