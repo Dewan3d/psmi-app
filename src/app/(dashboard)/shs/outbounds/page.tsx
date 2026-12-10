@@ -85,13 +85,10 @@ export default function ShsBranchOutboundsPage() {
   const [selectedForApproval, setSelectedForApproval] = useState<BranchOutboundRecord | null>(
     null
   );
+  const [modalShortages, setModalShortages] = useState<PartShortage[] | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
-    message: string;
-  } | null>(null);
-  const [shortageWarning, setShortageWarning] = useState<{
-    allotNo: string;
-    shortages: PartShortage[];
     message: string;
   } | null>(null);
 
@@ -340,38 +337,58 @@ export default function ShsBranchOutboundsPage() {
     }
   };
 
+  const openApprovalModal = (record: BranchOutboundRecord) => {
+    setModalShortages(null);
+    setModalError(null);
+    setSelectedForApproval(record);
+  };
+
+  const closeApprovalModal = () => {
+    if (isPending) return;
+    setSelectedForApproval(null);
+    setModalShortages(null);
+    setModalError(null);
+  };
+
   const handleAdminProcessOutbound = (
     allotNo: string,
     autoInboundMissingParts = false
   ) => {
     if (!isAdmin) return;
+    setModalError(null);
     startTransition(async () => {
       try {
         const res = await approveUnmatchedAllotmentAction(allotNo, {
           autoInboundMissingParts,
         });
         if (res.needsInboundConfirmation && res.shortages?.length) {
-          setShortageWarning({
-            allotNo,
-            shortages: res.shortages,
-            message: res.message,
-          });
-          setSelectedForApproval(null);
+          setModalShortages(res.shortages);
+          setModalError(null);
           return;
         }
-        setShortageWarning(null);
-        setFeedback({
-          type: res.success ? 'success' : 'error',
-          message: res.message,
-        });
         if (res.success) {
+          setModalShortages(null);
+          setModalError(null);
           setSelectedForApproval(null);
+          setSelectedPendingNos((prev) => prev.filter((x) => x !== allotNo));
+          setFeedback({
+            type: 'success',
+            message: res.message,
+          });
           await loadData();
+        } else {
+          setModalError(res.message || 'Failed to process outbound shipment.');
+          setFeedback({
+            type: 'error',
+            message: res.message || 'Failed to process outbound shipment.',
+          });
         }
       } catch (err: any) {
+        const msg = err?.message || 'Failed to process outbound shipment.';
+        setModalError(msg);
         setFeedback({
           type: 'error',
-          message: err?.message || 'Failed to process outbound shipment.',
+          message: msg,
         });
       }
     });
@@ -379,21 +396,21 @@ export default function ShsBranchOutboundsPage() {
 
   return (
     <div className="space-y-6">
-      {/* ── Feedback Banner ───────────────────────────────────── */}
+      {/* ── Floating Feedback Toast (Always visible regardless of scroll depth) ── */}
       {feedback && (
         <div
           role="status"
-          className={`p-4 rounded-xl border text-sm font-medium flex items-center justify-between gap-3 ${
+          className={`fixed bottom-5 right-5 z-40 max-w-md p-4 rounded-xl border shadow-lg text-sm font-medium flex items-start justify-between gap-3 ${
             feedback.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-red-50 text-red-800 border-red-200'
+              ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+              : 'bg-red-50 text-red-900 border-red-300'
           }`}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-start gap-2.5">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
             ) : (
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
             )}
             <span>{feedback.message}</span>
           </div>
@@ -401,82 +418,10 @@ export default function ShsBranchOutboundsPage() {
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Dismiss feedback"
-            className="p-1 text-slate-500 hover:text-slate-800 rounded-lg cursor-pointer"
+            className="p-1 text-slate-500 hover:text-slate-800 rounded-lg cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {/* ── Parts Shortage Warning List ───────────────────────── */}
-      {shortageWarning && (
-        <div
-          role="alert"
-          className="p-4 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 space-y-3"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-semibold">
-                  Main Warehouse Stock Shortage for Allotment #{shortageWarning.allotNo}
-                </p>
-                <p className="text-xs text-amber-800 mt-0.5">
-                  The non-serialized parts below do not have enough stock in Main Warehouse.
-                  Review the shortfall before deciding to auto-inbound and dispatch.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShortageWarning(null)}
-              aria-label="Dismiss shortage warning"
-              className="p-1 text-amber-700 hover:text-amber-950 rounded-lg cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="overflow-x-auto bg-white border border-amber-200 rounded-lg">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-amber-100/70 text-amber-900">
-                <tr>
-                  <th className="px-3 py-2 font-semibold">Part SKU</th>
-                  <th className="px-3 py-2 font-semibold text-right">Requested</th>
-                  <th className="px-3 py-2 font-semibold text-right">Available (Main Warehouse)</th>
-                  <th className="px-3 py-2 font-semibold text-right">Shortfall</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-amber-100">
-                {shortageWarning.shortages.map((item) => (
-                  <tr key={item.sku}>
-                    <td className="px-3 py-2 font-mono font-medium text-slate-900">{item.sku}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{item.requestedQty}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{item.availableQty}</td>
-                    <td className="px-3 py-2 text-right tabular-nums font-semibold text-red-700">
-                      {item.shortfall}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShortageWarning(null)}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={isPending}
-              onClick={() => handleAdminProcessOutbound(shortageWarning.allotNo, true)}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
-            >
-              {isPending ? 'Processing...' : 'Confirm Auto-Inbound & Dispatch'}
-            </button>
-          </div>
         </div>
       )}
 
@@ -867,7 +812,7 @@ export default function ShsBranchOutboundsPage() {
                           <button
                             type="button"
                             disabled={isPending}
-                            onClick={() => setSelectedForApproval(o)}
+                            onClick={() => openApprovalModal(o)}
                             className="px-3.5 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-lg transition cursor-pointer disabled:opacity-50"
                           >
                             Process Outbound
@@ -1220,8 +1165,8 @@ export default function ShsBranchOutboundsPage() {
       {/* ── MODAL 2: Admin Automatic Outbound Approval Modal ──── */}
       <ModalWrapper
         isOpen={Boolean(selectedForApproval && isAdmin)}
-        onClose={() => setSelectedForApproval(null)}
-        maxWidth="max-w-md"
+        onClose={closeApprovalModal}
+        maxWidth="max-w-lg"
       >
         {selectedForApproval && (
           <div className="p-6 space-y-5">
@@ -1231,7 +1176,7 @@ export default function ShsBranchOutboundsPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setSelectedForApproval(null)}
+                onClick={closeApprovalModal}
                 disabled={isPending}
                 aria-label="Close modal"
                 className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
@@ -1274,24 +1219,96 @@ export default function ShsBranchOutboundsPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-2">
+            {modalShortages && modalShortages.length > 0 && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 space-y-2.5"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-semibold">
+                      Main Warehouse Accessory Shortage
+                    </p>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      Main Warehouse does not have enough stock for the accessory SKU(s) below.
+                      Confirm below to auto-inbound the shortfall into Main Warehouse and record this outbound.
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto bg-white border border-amber-200 rounded-lg">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-amber-100/70 text-amber-900">
+                      <tr>
+                        <th className="px-2.5 py-1.5 font-semibold">Part SKU</th>
+                        <th className="px-2.5 py-1.5 font-semibold text-right">Need</th>
+                        <th className="px-2.5 py-1.5 font-semibold text-right">In Main WH</th>
+                        <th className="px-2.5 py-1.5 font-semibold text-right">Shortfall</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-amber-100">
+                      {modalShortages.map((item) => (
+                        <tr key={item.sku}>
+                          <td className="px-2.5 py-1.5 font-mono font-medium text-slate-900">
+                            {item.sku}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums">
+                            {item.requestedQty}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums">
+                            {item.availableQty}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums font-semibold text-red-700">
+                            +{item.shortfall}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {modalError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl border bg-red-50 border-red-200 text-red-800 text-xs flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{modalError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => setSelectedForApproval(null)}
+                onClick={closeApprovalModal}
                 disabled={isPending}
-                className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
+                className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                disabled={isPending || !isAdmin}
-                onClick={() => handleAdminProcessOutbound(selectedForApproval.allot_no)}
-                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer disabled:opacity-50"
-              >
-                {isPending && <RefreshCw className="w-4 h-4 animate-spin" />}
-                Confirm Inbound → Outbound
-              </button>
+              {modalShortages && modalShortages.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={isPending || !isAdmin}
+                  onClick={() => handleAdminProcessOutbound(selectedForApproval.allot_no, true)}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition cursor-pointer disabled:opacity-50"
+                >
+                  {isPending && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  {isPending ? 'Processing...' : 'Auto-Inbound & Dispatch'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isPending || !isAdmin}
+                  onClick={() => handleAdminProcessOutbound(selectedForApproval.allot_no, false)}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer disabled:opacity-50"
+                >
+                  {isPending && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  {isPending ? 'Processing...' : 'Confirm Inbound → Outbound'}
+                </button>
+              )}
             </div>
           </div>
         )}

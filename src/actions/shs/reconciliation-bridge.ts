@@ -12,7 +12,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
-import { createOutboundTransaction, getFifoSerialsForQuantity } from '@/actions/outbound';
+import { createOutboundTransaction } from '@/actions/outbound';
 import { createInboundByQuantity } from '@/actions/inbound';
 import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
 import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
@@ -118,37 +118,90 @@ async function ensureProductsRegistered(
   admin: ReturnType<typeof createAdminClient>,
   serializedItems: Array<{ sku: string }>,
   partsItems: Array<{ sku: string }>
-): Promise<void> {
-  const skuKindMap = new Map<string, boolean>();
+): Promise<Map<string, string>> {
+  const skuKindMap = new Map<string, { sku: string; isSerialized: boolean }>();
   for (const item of partsItems) {
     const sku = item.sku.trim();
-    if (sku && !skuKindMap.has(sku)) skuKindMap.set(sku, false);
+    const key = sku.toLowerCase();
+    if (sku && !skuKindMap.has(key)) skuKindMap.set(key, { sku, isSerialized: false });
   }
   for (const item of serializedItems) {
     const sku = item.sku.trim();
-    if (sku) skuKindMap.set(sku, true);
+    const key = sku.toLowerCase();
+    if (sku) skuKindMap.set(key, { sku, isSerialized: true });
   }
 
-  const allSkus = Array.from(skuKindMap.keys());
-  if (allSkus.length === 0) return;
+  const canonicalSkuMap = new Map<string, string>();
+  if (skuKindMap.size === 0) return canonicalSkuMap;
 
   const { data: existing } = await admin
     .from('products')
-    .select('sku')
-    .in('sku', allSkus);
+    .select('sku');
 
-  const existingSet = new Set((existing || []).map((p) => p.sku));
-  const missingRows = allSkus
-    .filter((sku) => !existingSet.has(sku))
-    .map((sku) => ({
-      sku,
-      model_name: sku,
-      is_serialized: skuKindMap.get(sku) ?? true,
-    }));
+  for (const p of existing || []) {
+    if (p.sku) {
+      canonicalSkuMap.set(p.sku.trim().toLowerCase(), p.sku.trim());
+    }
+  }
+
+  const missingRows: Array<{ sku: string; model_name: string; is_serialized: boolean }> = [];
+  for (const [key, info] of skuKindMap.entries()) {
+    if (!canonicalSkuMap.has(key)) {
+      missingRows.push({
+        sku: info.sku,
+        model_name: info.sku,
+        is_serialized: info.isSerialized,
+      });
+      canonicalSkuMap.set(key, info.sku);
+    }
+  }
 
   if (missingRows.length > 0) {
     await admin.from('products').insert(missingRows);
   }
+
+  return canonicalSkuMap;
+}
+
+async function fetchAvailablePartSerials(
+  admin: ReturnType<typeof createAdminClient>,
+  locationId: string,
+  sku: string,
+  quantity: number
+): Promise<{ serialNumbers: string[]; error: string | null }> {
+  const collected: string[] = [];
+  const pageSize = Math.max(100, Math.min(1000, quantity));
+  let from = 0;
+
+  while (collected.length < quantity) {
+    const { data, error } = await admin
+      .from('inventory_units')
+      .select('serial_number')
+      .eq('location_id', locationId)
+      .ilike('sku', sku)
+      .in('status', ['IN_WAREHOUSE', 'IN_BRANCH'])
+      .order('upload_date', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      return { serialNumbers: [], error: error.message };
+    }
+    if (!data || data.length === 0) {
+      break;
+    }
+
+    for (const row of data) {
+      if (row.serial_number) {
+        collected.push(row.serial_number);
+        if (collected.length >= quantity) break;
+      }
+    }
+
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return { serialNumbers: collected, error: null };
 }
 
 function getCachedAllotmentItems(allotNo: string): {
@@ -578,33 +631,34 @@ async function processSingleHqAllotmentToPsmi(params: {
     };
   }
 
-  // Ensure all SKUs exist in products table
-  await ensureProductsRegistered(admin, remainingSerialized, partsItems);
+  // Ensure all SKUs exist in products table and map to canonical product SKU casing
+  const canonicalSkuMap = await ensureProductsRegistered(admin, remainingSerialized, partsItems);
+  const canonicalPartsBySku = new Map<string, number>();
+  for (const [rawSku, qty] of partsBySku.entries()) {
+    const canonicalSku = canonicalSkuMap.get(rawSku.trim().toLowerCase()) || rawSku.trim();
+    canonicalPartsBySku.set(canonicalSku, (canonicalPartsBySku.get(canonicalSku) || 0) + qty);
+  }
 
   // Check Main Warehouse stock for non-serialized parts before mutating anything
   const shortages: PartShortage[] = [];
   const partSerialsBySku = new Map<string, string[]>();
 
-  for (const [sku, qty] of partsBySku.entries()) {
-    const fifoRes = await getFifoSerialsForQuantity({
-      sku,
-      location_id: mainWh.id,
-      quantity: qty,
-    });
+  for (const [sku, qty] of canonicalPartsBySku.entries()) {
+    const fifoRes = await fetchAvailablePartSerials(admin, mainWh.id, sku, qty);
 
     if (fifoRes.error) {
       return { success: false, status: 'ERROR', message: `Failed checking ${sku} stock: ${fifoRes.error}` };
     }
 
-    if (fifoRes.serial_numbers.length < qty) {
+    if (fifoRes.serialNumbers.length < qty) {
       shortages.push({
         sku,
         requestedQty: qty,
-        availableQty: fifoRes.serial_numbers.length,
-        shortfall: qty - fifoRes.serial_numbers.length,
+        availableQty: fifoRes.serialNumbers.length,
+        shortfall: qty - fifoRes.serialNumbers.length,
       });
     } else {
-      partSerialsBySku.set(sku, fifoRes.serial_numbers);
+      partSerialsBySku.set(sku, fifoRes.serialNumbers);
     }
   }
 
@@ -638,19 +692,15 @@ async function processSingleHqAllotmentToPsmi(params: {
         };
       }
 
-      const refreshed = await getFifoSerialsForQuantity({
-        sku: s.sku,
-        location_id: mainWh.id,
-        quantity: s.requestedQty,
-      });
-      if (refreshed.error || refreshed.serial_numbers.length < s.requestedQty) {
+      const refreshed = await fetchAvailablePartSerials(admin, mainWh.id, s.sku, s.requestedQty);
+      if (refreshed.error || refreshed.serialNumbers.length < s.requestedQty) {
         return {
           success: false,
           status: 'ERROR',
           message: `Could not allocate ${s.requestedQty} units of ${s.sku} after auto-inbound.`,
         };
       }
-      partSerialsBySku.set(s.sku, refreshed.serial_numbers);
+      partSerialsBySku.set(s.sku, refreshed.serialNumbers);
     }
   }
 
@@ -678,9 +728,10 @@ async function processSingleHqAllotmentToPsmi(params: {
   for (const it of remainingSerialized) {
     const ex = existingUnitsMap.get(it.serial_number.toUpperCase());
     if (!ex) {
-      const arr = missingBySku.get(it.sku) || [];
+      const canonicalSku = canonicalSkuMap.get(it.sku.trim().toLowerCase()) || it.sku.trim();
+      const arr = missingBySku.get(canonicalSku) || [];
       arr.push(it.serial_number);
-      missingBySku.set(it.sku, arr);
+      missingBySku.set(canonicalSku, arr);
     } else if (ex.status === 'IN_WAREHOUSE' || ex.status === 'RESERVED') {
       existingWarehouseToMove.push(it.serial_number);
     }
