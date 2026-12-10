@@ -114,12 +114,42 @@ export interface SkuBreakdownItem {
 export interface BranchCustodianDetail {
   name: string;
   role: 'SCR' | 'TSE' | 'DSA' | 'TRANSIT';
+  is_active?: boolean;
   units: number;
   raw_inbound_units: number;
   deducted_sales_count: number;
   accessories_count: number;
   devices: CustodianDeviceItem[];
   accessories: SkuBreakdownItem[];
+}
+
+export interface ExcludedBranchStockItem {
+  branch: string;
+  units: number;
+  accessories: number;
+  custodians: Array<{
+    name: string;
+    role: string;
+    units: number;
+    accessories: number;
+    is_active: boolean;
+  }>;
+}
+
+export interface ExcludedInactiveStaffItem {
+  branch: string;
+  staff_id: string;
+  name: string;
+  role: string;
+  units: number;
+  accessories: number;
+}
+
+export interface ExcludedShsStockSummary {
+  total_excluded_units: number;
+  total_excluded_accessories: number;
+  closed_branches: ExcludedBranchStockItem[];
+  inactive_staff: ExcludedInactiveStaffItem[];
 }
 
 export interface BranchCustodyInspectorData {
@@ -192,6 +222,8 @@ export interface StaffCustodyHistoryData {
 
 export interface BranchStockSummary {
   branch: string;
+  is_closed_branch?: boolean;
+  excluded_inactive_units?: number;
   total_units: number;
   scr_holding: number;
   tse_holding: number;

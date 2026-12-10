@@ -13,8 +13,9 @@
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
 import { createOutboundTransaction, getFifoSerialsForQuantity } from '@/actions/outbound';
-import { createInboundTransaction, createInboundByQuantity } from '@/actions/inbound';
+import { createInboundByQuantity } from '@/actions/inbound';
 import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
+import { invalidateShsCloudSnapshots } from '@/lib/shs/live-ledger-engine';
 import { revalidatePath } from 'next/cache';
 import fs from 'fs';
 import path from 'path';
@@ -33,8 +34,33 @@ export interface PartShortage {
 export interface ApproveAllotmentResult {
   success: boolean;
   message: string;
+  status?: 'SYNCED' | 'ALREADY_DISPATCHED' | 'SKIPPED' | 'ERROR';
   needsInboundConfirmation?: boolean;
   shortages?: PartShortage[];
+}
+
+export interface BulkOutboundsPreviewResult {
+  ok: boolean;
+  error?: string;
+  totalSelected: number;
+  readyCount: number;
+  alreadyDispatchedCount: number;
+  unresolvableCount: number;
+  totalUnits: number;
+  totalParts: number;
+  pendingSerialsToConvert: number;
+  alreadyDispatchedAllots: string[];
+  unresolvableAllots: Array<{ allotNo: string; reason: string }>;
+  partShortages: PartShortage[];
+}
+
+export interface BulkApproveBatchResult {
+  ok: boolean;
+  error?: string;
+  synced: number;
+  alreadyDispatched: number;
+  failed: number;
+  failures: Array<{ allotNo: string; message: string }>;
 }
 
 function findMainWarehouse<T extends { id: string; name: string; type: string }>(
@@ -53,7 +79,11 @@ async function resolveBranchLocation<T extends { id: string; name: string; type:
   receiverName: string | null | undefined,
   allotTime: string | null | undefined
 ): Promise<{ location: T | undefined; resolvedBranchName: string | null }> {
-  let resolvedName = resolvePsmiLocationName(rawBranch, allotTime);
+  const rawLower = String(rawBranch || '').trim().toLowerCase();
+  let resolvedName: string | null =
+    rawLower === 'lagos hq' || rawLower.includes('lagos hq')
+      ? 'Lagos HQ'
+      : resolvePsmiLocationName(rawBranch, allotTime);
 
   if (!resolvedName && receiverName) {
     const cleanReceiver = receiverName.trim();
@@ -65,7 +95,11 @@ async function resolveBranchLocation<T extends { id: string; name: string; type:
 
     const rosterBranch = rosterMatches?.[0]?.branch;
     if (rosterBranch) {
-      resolvedName = resolvePsmiLocationName(rosterBranch, allotTime);
+      const rbLower = String(rosterBranch).trim().toLowerCase();
+      resolvedName =
+        rbLower === 'lagos hq' || rbLower.includes('lagos hq')
+          ? 'Lagos HQ'
+          : resolvePsmiLocationName(rosterBranch, allotTime);
     }
   }
 
@@ -361,8 +395,437 @@ async function reconcilePostCutoffAllotment(
   };
 }
 
-// ── 1-Click Approve Unmatched Allotment (Inbound to Main Warehouse + Outbound to Branch)
-// Restricted strictly to ADMIN users.
+// ── Internal atomic processor for 1 HQ Allotment -> PSMI /outbound ──
+async function processSingleHqAllotmentToPsmi(params: {
+  admin: ReturnType<typeof createAdminClient>;
+  allotNo: string;
+  actorUserId: string;
+  autoInboundMissingParts: boolean;
+  locations: Array<{ id: string; name: string; type: string }>;
+  skipRevalidate?: boolean;
+}): Promise<ApproveAllotmentResult> {
+  const { admin, allotNo, actorUserId, autoInboundMissingParts, locations, skipRevalidate } = params;
+
+  const { data: dbOrder } = await admin
+    .from('shs_transfers')
+    .select('*')
+    .eq('allot_no', allotNo)
+    .maybeSingle();
+
+  let toBranchName: string | null = dbOrder?.to_branch || null;
+  let receiverName: string | null = dbOrder?.receiver || null;
+  let allotTime: string | null = dbOrder?.allot_time || null;
+
+  if (!toBranchName || !receiverName) {
+    try {
+      const postCutoffPath = path.join(process.cwd(), 'src/lib/shs/post_cutoff_orders.json');
+      if (fs.existsSync(postCutoffPath)) {
+        const postOrders = JSON.parse(fs.readFileSync(postCutoffPath, 'utf-8'));
+        const matched = postOrders.find((o: any) => o.allot_no === allotNo);
+        if (matched) {
+          if (!toBranchName && matched.to_branch) toBranchName = matched.to_branch;
+          if (!receiverName && matched.receiver) receiverName = matched.receiver;
+          if (!allotTime && matched.allot_time) allotTime = matched.allot_time;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const cached = getCachedAllotmentItems(allotNo);
+  if (!receiverName && cached.receiver) {
+    receiverName = cached.receiver;
+  }
+
+  if (!dbOrder && !toBranchName && !receiverName) {
+    return { success: false, status: 'ERROR', message: `Allotment order ${allotNo} not found` };
+  }
+
+  // Deduplication check 1: Already linked in `transactions.notes`
+  const { data: existingNoteTxn } = await admin
+    .from('transactions')
+    .select('id')
+    .eq('type', 'OUTBOUND')
+    .ilike('notes', `%${allotNo}%`)
+    .limit(1);
+
+  if (existingNoteTxn && existingNoteTxn.length > 0) {
+    await admin
+      .from('shs_transfers')
+      .update({
+        psmi_sync_status: 'SYNCED',
+        psmi_transaction_id: existingNoteTxn[0].id,
+      })
+      .eq('allot_no', allotNo);
+    return {
+      success: true,
+      status: 'ALREADY_DISPATCHED',
+      message: `Allotment #${allotNo} was already synced to PSMI Outbound.`,
+    };
+  }
+
+  const { data: items } = await admin
+    .from('shs_transfer_items')
+    .select('*')
+    .eq('allot_no', allotNo);
+
+  let serializedItems = (items || [])
+    .filter((i) => i.is_serialized && Boolean(i.serial_number))
+    .map((i) => ({ sku: i.sku.trim(), serial_number: i.serial_number!.trim() }));
+
+  let partsItems = (items || [])
+    .filter((i) => !i.is_serialized && (i.quantity || 0) > 0)
+    .map((i) => ({ sku: i.sku.trim(), quantity: i.quantity || 0 }));
+
+  if (serializedItems.length === 0 && cached.serializedItems.length > 0) {
+    serializedItems = cached.serializedItems;
+  }
+  if (partsItems.length === 0 && cached.partsItems.length > 0) {
+    partsItems = cached.partsItems;
+  }
+
+  // Deduplicate serials within the allotment
+  const seenSn = new Set<string>();
+  const uniqueSerialized = serializedItems.filter((it) => {
+    const k = it.serial_number.toUpperCase();
+    if (seenSn.has(k)) return false;
+    seenSn.add(k);
+    return true;
+  });
+  const serials = uniqueSerialized.map((i) => i.serial_number);
+
+  // Aggregate non-serialized parts by SKU
+  const partsBySku = new Map<string, number>();
+  for (const pt of partsItems) {
+    if (!pt.sku || pt.quantity <= 0) continue;
+    partsBySku.set(pt.sku, (partsBySku.get(pt.sku) || 0) + pt.quantity);
+  }
+
+  if (serials.length === 0 && partsBySku.size === 0) {
+    return {
+      success: false,
+      status: 'SKIPPED',
+      message: `Allotment #${allotNo} has no serialized units or parts to dispatch.`,
+    };
+  }
+
+  // Deduplication check 2: Were these serials already dispatched manually via TB Outbound?
+  const alreadyDispatchedSnSet = new Set<string>();
+  if (serials.length > 0) {
+    for (let i = 0; i < serials.length; i += 200) {
+      const chunk = serials.slice(i, i + 200);
+      const { data: dispatchedItems } = await admin
+        .from('transaction_items')
+        .select('serial_number, transactions!inner(type)')
+        .in('serial_number', chunk)
+        .eq('transactions.type', 'OUTBOUND');
+      for (const d of dispatchedItems || []) {
+        if (d.serial_number) alreadyDispatchedSnSet.add(d.serial_number.trim().toUpperCase());
+      }
+    }
+
+    if (alreadyDispatchedSnSet.size === serials.length && partsBySku.size === 0) {
+      await admin
+        .from('shs_transfers')
+        .update({ psmi_sync_status: 'ALREADY_DISPATCHED' })
+        .eq('allot_no', allotNo);
+      return {
+        success: true,
+        status: 'ALREADY_DISPATCHED',
+        message: `All ${serials.length} serial(s) in #${allotNo} were already dispatched in PSMI Outbound — marked ALREADY_DISPATCHED.`,
+      };
+    }
+  }
+
+  const remainingSerialized = uniqueSerialized.filter(
+    (it) => !alreadyDispatchedSnSet.has(it.serial_number.toUpperCase())
+  );
+  const remainingSerials = remainingSerialized.map((it) => it.serial_number);
+
+  const mainWh = findMainWarehouse(locations);
+  const { location: toBranchLoc, resolvedBranchName } = await resolveBranchLocation(
+    admin,
+    locations,
+    toBranchName,
+    receiverName,
+    allotTime
+  );
+
+  if (!mainWh || !toBranchLoc) {
+    return {
+      success: false,
+      status: 'ERROR',
+      message: `Could not resolve Main Warehouse or Branch "${resolvedBranchName || toBranchName || 'Unmapped'}" location in PSMI.`,
+    };
+  }
+
+  // Ensure all SKUs exist in products table
+  await ensureProductsRegistered(admin, remainingSerialized, partsItems);
+
+  // Check Main Warehouse stock for non-serialized parts before mutating anything
+  const shortages: PartShortage[] = [];
+  const partSerialsBySku = new Map<string, string[]>();
+
+  for (const [sku, qty] of partsBySku.entries()) {
+    const fifoRes = await getFifoSerialsForQuantity({
+      sku,
+      location_id: mainWh.id,
+      quantity: qty,
+    });
+
+    if (fifoRes.error) {
+      return { success: false, status: 'ERROR', message: `Failed checking ${sku} stock: ${fifoRes.error}` };
+    }
+
+    if (fifoRes.serial_numbers.length < qty) {
+      shortages.push({
+        sku,
+        requestedQty: qty,
+        availableQty: fifoRes.serial_numbers.length,
+        shortfall: qty - fifoRes.serial_numbers.length,
+      });
+    } else {
+      partSerialsBySku.set(sku, fifoRes.serial_numbers);
+    }
+  }
+
+  if (shortages.length > 0 && !autoInboundMissingParts) {
+    const summaryText = shortages
+      .map((s) => `${s.sku} (need ${s.requestedQty}, have ${s.availableQty}, short ${s.shortfall})`)
+      .join('; ');
+    return {
+      success: false,
+      needsInboundConfirmation: true,
+      shortages,
+      message: `Insufficient Main Warehouse stock for parts: ${summaryText}. Confirm auto-inbound to proceed.`,
+    };
+  }
+
+  // Auto-inbound missing parts if confirmed by Admin
+  if (shortages.length > 0 && autoInboundMissingParts) {
+    for (const s of shortages) {
+      const inboundRes = await createInboundByQuantity({
+        location_id: mainWh.id,
+        sku: s.sku,
+        quantity: s.shortfall,
+        user_id: actorUserId,
+        notes: `SHS Auto-Inbound for Allotment #${allotNo}`,
+      });
+      if (inboundRes.error) {
+        return {
+          success: false,
+          status: 'ERROR',
+          message: `Auto-inbound failed for ${s.sku}: ${inboundRes.error}`,
+        };
+      }
+
+      const refreshed = await getFifoSerialsForQuantity({
+        sku: s.sku,
+        location_id: mainWh.id,
+        quantity: s.requestedQty,
+      });
+      if (refreshed.error || refreshed.serial_numbers.length < s.requestedQty) {
+        return {
+          success: false,
+          status: 'ERROR',
+          message: `Could not allocate ${s.requestedQty} units of ${s.sku} after auto-inbound.`,
+        };
+      }
+      partSerialsBySku.set(s.sku, refreshed.serial_numbers);
+    }
+  }
+
+  // Step A: Reconcile serialized units safely without overwriting SOLD / IN_BRANCH live statuses!
+  // 1. Check which serials already exist in `inventory_units`
+  const existingUnitsMap = new Map<string, { status: string; location_id: string | null }>();
+  for (let i = 0; i < remainingSerials.length; i += 200) {
+    const chunk = remainingSerials.slice(i, i + 200);
+    const { data: exUnits } = await admin
+      .from('inventory_units')
+      .select('serial_number, status, location_id')
+      .in('serial_number', chunk);
+    for (const u of exUnits || []) {
+      existingUnitsMap.set(u.serial_number.trim().toUpperCase(), {
+        status: u.status,
+        location_id: u.location_id,
+      });
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const missingBySku = new Map<string, string[]>();
+  const existingWarehouseToMove: string[] = [];
+
+  for (const it of remainingSerialized) {
+    const ex = existingUnitsMap.get(it.serial_number.toUpperCase());
+    if (!ex) {
+      const arr = missingBySku.get(it.sku) || [];
+      arr.push(it.serial_number);
+      missingBySku.set(it.sku, arr);
+    } else if (ex.status === 'IN_WAREHOUSE' || ex.status === 'RESERVED') {
+      existingWarehouseToMove.push(it.serial_number);
+    }
+    // Note: units already SOLD, IN_BRANCH, DAMAGED_REPAIR, or REPOSSESSED keep their live status intact!
+  }
+
+  // 2. For missing serials, convert matching PENDING_SERIAL placeholders in Main Warehouse FIRST
+  const unitsToInsert: Array<{
+    serial_number: string;
+    sku: string;
+    location_id: string;
+    status: 'IN_BRANCH';
+    upload_date: string;
+    updated_at: string;
+  }> = [];
+
+  for (const [sku, missingSns] of missingBySku.entries()) {
+    const { data: placeholders } = await admin
+      .from('inventory_units')
+      .select('serial_number')
+      .eq('location_id', mainWh.id)
+      .eq('status', 'PENDING_SERIAL')
+      .ilike('sku', sku)
+      .limit(missingSns.length);
+
+    const convertCount = Math.min(placeholders?.length || 0, missingSns.length);
+    for (let idx = 0; idx < convertCount; idx++) {
+      await admin
+        .from('inventory_units')
+        .update({
+          serial_number: missingSns[idx],
+          status: 'IN_BRANCH',
+          location_id: toBranchLoc.id,
+          updated_at: nowIso,
+        })
+        .eq('serial_number', placeholders![idx].serial_number);
+    }
+
+    for (let idx = convertCount; idx < missingSns.length; idx++) {
+      unitsToInsert.push({
+        serial_number: missingSns[idx],
+        sku,
+        location_id: toBranchLoc.id,
+        status: 'IN_BRANCH',
+        upload_date: nowIso,
+        updated_at: nowIso,
+      });
+    }
+  }
+
+  if (existingWarehouseToMove.length > 0) {
+    for (let i = 0; i < existingWarehouseToMove.length; i += 200) {
+      await admin
+        .from('inventory_units')
+        .update({ status: 'IN_BRANCH', location_id: toBranchLoc.id, updated_at: nowIso })
+        .in('serial_number', existingWarehouseToMove.slice(i, i + 200));
+    }
+  }
+
+  if (unitsToInsert.length > 0) {
+    for (let i = 0; i < unitsToInsert.length; i += 200) {
+      await admin
+        .from('inventory_units')
+        .upsert(unitsToInsert.slice(i, i + 200), { onConflict: 'serial_number', ignoreDuplicates: true });
+    }
+  }
+
+  // Move allocated non-serialized part serials to destination branch
+  const allPartSerials = Array.from(partSerialsBySku.values()).flat();
+  if (allPartSerials.length > 0) {
+    for (let i = 0; i < allPartSerials.length; i += 200) {
+      await admin
+        .from('inventory_units')
+        .update({ status: 'IN_BRANCH', location_id: toBranchLoc.id, updated_at: nowIso })
+        .in('serial_number', allPartSerials.slice(i, i + 200));
+    }
+  }
+
+  // Step B: Create the official PSMI OUTBOUND transaction stamped with original CRM allot_time
+  const allOutboundSerials = [...remainingSerials, ...allPartSerials];
+  if (allOutboundSerials.length === 0) {
+    await admin
+      .from('shs_transfers')
+      .update({ psmi_sync_status: 'ALREADY_DISPATCHED' })
+      .eq('allot_no', allotNo);
+    return {
+      success: true,
+      status: 'ALREADY_DISPATCHED',
+      message: `All items in #${allotNo} were already dispatched in PSMI Outbound.`,
+    };
+  }
+
+  const parsedAllotDate = allotTime ? new Date(allotTime) : null;
+  const createdAtIso =
+    parsedAllotDate && !Number.isNaN(parsedAllotDate.getTime())
+      ? parsedAllotDate.toISOString()
+      : nowIso;
+
+  const { data: txn, error: txnErr } = await admin
+    .from('transactions')
+    .insert({
+      type: 'OUTBOUND',
+      route: 'TB',
+      from_location_id: mainWh.id,
+      to_location_id: toBranchLoc.id,
+      user_id: actorUserId,
+      notes: `SHS Approved Outbound via Allotment #${allotNo}`,
+      created_at: createdAtIso,
+    })
+    .select('id')
+    .single();
+
+  if (txnErr || !txn) {
+    return {
+      success: false,
+      status: 'ERROR',
+      message: `Failed creating PSMI Outbound for #${allotNo}: ${txnErr?.message || 'Unknown error'}`,
+    };
+  }
+
+  const itemRows = allOutboundSerials.map((sn) => ({
+    transaction_id: txn.id,
+    serial_number: sn,
+    sale_price: null,
+  }));
+  for (let i = 0; i < itemRows.length; i += 400) {
+    const { error: itemErr } = await admin
+      .from('transaction_items')
+      .insert(itemRows.slice(i, i + 400));
+    if (itemErr) {
+      console.error(`[reconciliation-bridge] transaction_items insert error (${allotNo}):`, itemErr.message);
+    }
+  }
+
+  await admin
+    .from('shs_transfers')
+    .update({
+      psmi_sync_status: 'SYNCED',
+      psmi_transaction_id: txn.id,
+    })
+    .eq('allot_no', allotNo);
+
+  if (!skipRevalidate) {
+    await invalidateShsCloudSnapshots(['hq_outbounds_log_v2']);
+    revalidatePath('/shs');
+    revalidatePath('/shs/outbounds');
+    revalidatePath('/outbound');
+    revalidatePath('/inbound');
+    revalidatePath('/inventory');
+  }
+
+  const dedupNote =
+    alreadyDispatchedSnSet.size > 0
+      ? ` (${alreadyDispatchedSnSet.size} duplicate serials skipped)`
+      : '';
+  return {
+    success: true,
+    status: 'SYNCED',
+    message: `Recorded outbound #${allotNo}: ${remainingSerials.length} unit(s) and ${allPartSerials.length} part(s) from ${mainWh.name} → ${toBranchLoc.name}${dedupNote}`,
+  };
+}
+
+// ── 1-Click Approve Unmatched Allotment (Admin-only) ─────────
 export async function approveUnmatchedAllotmentAction(
   allotNo: string,
   options?: string | { userId?: string; autoInboundMissingParts?: boolean }
@@ -379,238 +842,296 @@ export async function approveUnmatchedAllotmentAction(
       logSuccess: true,
     });
     if (!auth.ok) {
-      return { success: false, message: auth.error };
+      return { success: false, status: 'ERROR', message: auth.error };
     }
 
     const admin = createAdminClient();
+    const { data: locations } = await admin.from('locations').select('id, name, type');
 
-    const { data: dbOrder } = await admin
-      .from('shs_transfers')
-      .select('*')
-      .eq('allot_no', allotNo)
-      .maybeSingle();
+    return await processSingleHqAllotmentToPsmi({
+      admin,
+      allotNo,
+      actorUserId: auth.user.userId,
+      autoInboundMissingParts,
+      locations: locations || [],
+    });
+  } catch (err: any) {
+    return { success: false, status: 'ERROR', message: err.message || 'Approval execution failed' };
+  }
+}
 
-    // Fallback to post_cutoff_orders.json + cache if not in shs_transfers table
-    let toBranchName: string | null = dbOrder?.to_branch || null;
-    let receiverName: string | null = dbOrder?.receiver || null;
-    let allotTime: string | null = dbOrder?.allot_time || null;
+// ── Bulk Catch-Up Pre-Flight Preview (Admin-only) ────────────
+export async function previewBulkOutboundsAction(
+  allotNos: string[]
+): Promise<BulkOutboundsPreviewResult> {
+  const empty: BulkOutboundsPreviewResult = {
+    ok: false,
+    totalSelected: 0,
+    readyCount: 0,
+    alreadyDispatchedCount: 0,
+    unresolvableCount: 0,
+    totalUnits: 0,
+    totalParts: 0,
+    pendingSerialsToConvert: 0,
+    alreadyDispatchedAllots: [],
+    unresolvableAllots: [],
+    partShortages: [],
+  };
 
-    if (!toBranchName || !receiverName) {
-      try {
-        const postCutoffPath = path.join(process.cwd(), 'src/lib/shs/post_cutoff_orders.json');
-        if (fs.existsSync(postCutoffPath)) {
-          const postOrders = JSON.parse(fs.readFileSync(postCutoffPath, 'utf-8'));
-          const matched = postOrders.find((o: any) => o.allot_no === allotNo);
-          if (matched) {
-            if (!toBranchName && matched.to_branch) toBranchName = matched.to_branch;
-            if (!receiverName && matched.receiver) receiverName = matched.receiver;
-            if (!allotTime && matched.allot_time) allotTime = matched.allot_time;
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'previewBulkOutbounds',
+    resourceTable: 'shs_transfers',
+  });
+  if (!auth.ok) return { ...empty, error: auth.error };
 
-    const cached = getCachedAllotmentItems(allotNo);
-    if (!receiverName && cached.receiver) {
-      receiverName = cached.receiver;
-    }
+  const cleanNos = Array.from(new Set(allotNos.map((a) => String(a || '').trim()).filter(Boolean)));
+  if (cleanNos.length === 0) return { ...empty, ok: true };
 
-    if (!dbOrder && !toBranchName && !receiverName) {
-      return { success: false, message: `Allotment order ${allotNo} not found` };
-    }
+  const admin = createAdminClient();
+  const [{ data: locations }, { data: orders }, { data: existingTxns }] = await Promise.all([
+    admin.from('locations').select('id, name, type'),
+    admin.from('shs_transfers').select('*').in('allot_no', cleanNos),
+    admin.from('transactions').select('notes').eq('type', 'OUTBOUND'),
+  ]);
 
+  const locList = locations || [];
+  const mainWh = findMainWarehouse(locList);
+  const txnNotes = (existingTxns || []).map((t: any) => String(t.notes || ''));
+
+  // Fetch all transfer items in chunks
+  const itemsByAllot = new Map<string, any[]>();
+  for (let i = 0; i < cleanNos.length; i += 35) {
+    const chunk = cleanNos.slice(i, i + 35);
     const { data: items } = await admin
       .from('shs_transfer_items')
-      .select('*')
-      .eq('allot_no', allotNo);
-
-    let serializedItems = (items || [])
-      .filter((i) => i.is_serialized && Boolean(i.serial_number))
-      .map((i) => ({ sku: i.sku.trim(), serial_number: i.serial_number!.trim() }));
-
-    let partsItems = (items || [])
-      .filter((i) => !i.is_serialized && (i.quantity || 0) > 0)
-      .map((i) => ({ sku: i.sku.trim(), quantity: i.quantity || 0 }));
-
-    if (serializedItems.length === 0 && cached.serializedItems.length > 0) {
-      serializedItems = cached.serializedItems;
+      .select('allot_no, is_serialized, serial_number, sku, quantity')
+      .in('allot_no', chunk);
+    for (const it of items || []) {
+      const arr = itemsByAllot.get(it.allot_no) || [];
+      arr.push(it);
+      itemsByAllot.set(it.allot_no, arr);
     }
-    if (partsItems.length === 0 && cached.partsItems.length > 0) {
-      partsItems = cached.partsItems;
+  }
+
+  // Collect all serials across selected orders to batch-check existing OUTBOUND transaction_items
+  const allSns = new Set<string>();
+  for (const list of itemsByAllot.values()) {
+    for (const it of list) {
+      if (it.is_serialized && it.serial_number) allSns.add(it.serial_number.trim());
+    }
+  }
+  const dispatchedSnSet = new Set<string>();
+  const allSnArr = Array.from(allSns);
+  for (let i = 0; i < allSnArr.length; i += 250) {
+    const { data: dItems } = await admin
+      .from('transaction_items')
+      .select('serial_number, transactions!inner(type)')
+      .in('serial_number', allSnArr.slice(i, i + 250))
+      .eq('transactions.type', 'OUTBOUND');
+    for (const d of dItems || []) {
+      if (d.serial_number) dispatchedSnSet.add(d.serial_number.trim().toUpperCase());
+    }
+  }
+
+  // Check existing inventory_units to estimate PENDING_SERIAL conversions
+  const existingInvSnSet = new Set<string>();
+  for (let i = 0; i < allSnArr.length; i += 250) {
+    const { data: inv } = await admin
+      .from('inventory_units')
+      .select('serial_number')
+      .in('serial_number', allSnArr.slice(i, i + 250));
+    for (const u of inv || []) {
+      if (u.serial_number) existingInvSnSet.add(u.serial_number.trim().toUpperCase());
+    }
+  }
+
+  const orderMap = new Map<string, any>((orders || []).map((o) => [o.allot_no, o]));
+  const totalPartsNeededBySku = new Map<string, number>();
+  const missingUnitsBySku = new Map<string, number>();
+
+  let readyCount = 0;
+  let totalUnits = 0;
+  let totalParts = 0;
+  const alreadyDispatchedAllots: string[] = [];
+  const unresolvableAllots: Array<{ allotNo: string; reason: string }> = [];
+
+  for (const allotNo of cleanNos) {
+    const o = orderMap.get(allotNo);
+    if (!o) {
+      unresolvableAllots.push({ allotNo, reason: 'Allotment record not found' });
+      continue;
     }
 
-    const serials = serializedItems.map((i) => i.serial_number.trim());
-
-    // Aggregate non-serialized parts by SKU
-    const partsBySku = new Map<string, number>();
-    for (const pt of partsItems) {
-      if (!pt.sku || pt.quantity <= 0) continue;
-      partsBySku.set(pt.sku, (partsBySku.get(pt.sku) || 0) + pt.quantity);
+    const syncStatus = String(o.psmi_sync_status || '').toUpperCase();
+    if (
+      syncStatus === 'SYNCED' ||
+      syncStatus === 'ALREADY_DISPATCHED' ||
+      txnNotes.some((n) => n.includes(allotNo))
+    ) {
+      alreadyDispatchedAllots.push(allotNo);
+      continue;
     }
 
-    if (serials.length === 0 && partsBySku.size === 0) {
-      return {
-        success: false,
-        message: `Allotment #${allotNo} has no serialized units or parts to dispatch.`,
-      };
+    const list = itemsByAllot.get(allotNo) || [];
+    const serItems = list.filter((i) => i.is_serialized && Boolean(i.serial_number));
+    const partItems = list.filter((i) => !i.is_serialized && (i.quantity || 0) > 0);
+    if (serItems.length === 0 && partItems.length === 0) {
+      unresolvableAllots.push({ allotNo, reason: '0 units and 0 accessories' });
+      continue;
     }
 
-    const { data: locations } = await admin.from('locations').select('id, name, type');
-    const locList = locations || [];
-    const mainWh = findMainWarehouse(locList);
-    const { location: toBranchLoc, resolvedBranchName } = await resolveBranchLocation(
+    const remainingSer = serItems.filter(
+      (i) => !dispatchedSnSet.has(String(i.serial_number).trim().toUpperCase())
+    );
+    if (remainingSer.length === 0 && partItems.length === 0) {
+      alreadyDispatchedAllots.push(allotNo);
+      continue;
+    }
+
+    const { location: toLoc } = await resolveBranchLocation(
       admin,
       locList,
-      toBranchName,
-      receiverName,
-      allotTime
+      o.to_branch,
+      o.receiver,
+      o.allot_time
     );
-
-    if (!mainWh || !toBranchLoc) {
-      return {
-        success: false,
-        message: `Could not resolve Main Warehouse or Branch "${resolvedBranchName || toBranchName || 'Unmapped'}" location in PSMI.`,
-      };
-    }
-
-    const defaultUserId = auth.user.userId;
-
-    // Ensure all SKUs (including unregistered accessories like P-B300S-UN-GY-BL-010-P0) exist in products
-    await ensureProductsRegistered(admin, serializedItems, partsItems);
-
-    // Check Main Warehouse stock for non-serialized parts before mutating anything
-    const shortages: PartShortage[] = [];
-    const partSerialsBySku = new Map<string, string[]>();
-
-    for (const [sku, qty] of partsBySku.entries()) {
-      const fifoRes = await getFifoSerialsForQuantity({
-        sku,
-        location_id: mainWh.id,
-        quantity: qty,
+    if (!mainWh || !toLoc) {
+      unresolvableAllots.push({
+        allotNo,
+        reason: `Unmapped branch "${o.to_branch || o.receiver || 'Unknown'}"`,
       });
-
-      if (fifoRes.error) {
-        return { success: false, message: `Failed checking ${sku} stock: ${fifoRes.error}` };
-      }
-
-      if (fifoRes.serial_numbers.length < qty) {
-        shortages.push({
-          sku,
-          requestedQty: qty,
-          availableQty: fifoRes.serial_numbers.length,
-          shortfall: qty - fifoRes.serial_numbers.length,
-        });
-      } else {
-        partSerialsBySku.set(sku, fifoRes.serial_numbers);
-      }
+      continue;
     }
 
-    if (shortages.length > 0 && !autoInboundMissingParts) {
-      const summaryText = shortages
-        .map((s) => `${s.sku} (need ${s.requestedQty}, have ${s.availableQty}, short ${s.shortfall})`)
-        .join('; ');
-      return {
-        success: false,
-        needsInboundConfirmation: true,
-        shortages,
-        message: `Insufficient Main Warehouse stock for parts: ${summaryText}. Confirm auto-inbound to proceed.`,
-      };
-    }
-
-    // If user confirmed auto-inbound for short parts, inbound the shortfall into Main Warehouse
-    if (shortages.length > 0 && autoInboundMissingParts) {
-      for (const s of shortages) {
-        const inboundRes = await createInboundByQuantity({
-          location_id: mainWh.id,
-          sku: s.sku,
-          quantity: s.shortfall,
-          user_id: defaultUserId,
-          notes: `SHS Auto-Inbound for Allotment #${allotNo}`,
-        });
-        if (inboundRes.error) {
-          return {
-            success: false,
-            message: `Auto-inbound failed for ${s.sku}: ${inboundRes.error}`,
-          };
-        }
-
-        const refreshed = await getFifoSerialsForQuantity({
-          sku: s.sku,
-          location_id: mainWh.id,
-          quantity: s.requestedQty,
-        });
-        if (refreshed.error || refreshed.serial_numbers.length < s.requestedQty) {
-          return {
-            success: false,
-            message: `Could not allocate ${s.requestedQty} units of ${s.sku} after auto-inbound.`,
-          };
-        }
-        partSerialsBySku.set(s.sku, refreshed.serial_numbers);
+    readyCount += 1;
+    totalUnits += remainingSer.length;
+    for (const s of remainingSer) {
+      const snKey = String(s.serial_number).trim().toUpperCase();
+      if (!existingInvSnSet.has(snKey)) {
+        const sku = String(s.sku || '').trim();
+        if (sku) missingUnitsBySku.set(sku, (missingUnitsBySku.get(sku) || 0) + 1);
       }
     }
-
-    // Step A: Inbound serialized units into Main Warehouse
-    if (serials.length > 0) {
-      const bySku = new Map<string, string[]>();
-      serializedItems.forEach((it) => {
-        const arr = bySku.get(it.sku) || [];
-        arr.push(it.serial_number!);
-        bySku.set(it.sku, arr);
-      });
-
-      for (const [sku, sns] of bySku.entries()) {
-        await createInboundTransaction({
-          location_id: mainWh.id,
-          serial_numbers: sns,
-          sku,
-          user_id: defaultUserId,
-          notes: `SHS Approved Inbound via Allotment #${allotNo}`,
-        });
+    for (const p of partItems) {
+      const qty = Number(p.quantity || 0);
+      totalParts += qty;
+      const sku = String(p.sku || '').trim();
+      if (sku && qty > 0) {
+        totalPartsNeededBySku.set(sku, (totalPartsNeededBySku.get(sku) || 0) + qty);
       }
     }
+  }
 
-    // Step B: Outbound all serialized units + non-serialized parts to Destination Branch
-    const allPartSerials = Array.from(partSerialsBySku.values()).flat();
-    const allSerials = [...serials, ...allPartSerials];
-
-    if (allSerials.length > 0) {
-      await admin
+  // Estimate PENDING_SERIAL conversions & part shortfalls against Main Warehouse
+  let pendingSerialsToConvert = 0;
+  if (mainWh) {
+    for (const [sku, needed] of missingUnitsBySku.entries()) {
+      const { count } = await admin
         .from('inventory_units')
-        .update({ status: 'RESERVED' })
-        .in('serial_number', allSerials);
-
-      const { data: txn, error } = await createOutboundTransaction({
-        route: 'TB',
-        from_location_id: mainWh.id,
-        to_location_id: toBranchLoc.id,
-        serial_numbers: allSerials,
-        user_id: defaultUserId,
-        notes: `SHS Approved Outbound via Allotment #${allotNo}`,
-      });
-
-      if (error) return { success: false, message: `Outbound failed: ${error}` };
-
-      await admin
-        .from('shs_transfers')
-        .update({
-          psmi_sync_status: 'SYNCED',
-          psmi_transaction_id: txn?.id || null,
-        })
-        .eq('allot_no', allotNo);
+        .select('*', { count: 'exact', head: true })
+        .eq('location_id', mainWh.id)
+        .eq('status', 'PENDING_SERIAL')
+        .ilike('sku', sku);
+      pendingSerialsToConvert += Math.min(needed, count || 0);
     }
+  }
 
+  const partShortages: PartShortage[] = [];
+  if (mainWh) {
+    for (const [sku, requestedQty] of totalPartsNeededBySku.entries()) {
+      const { count } = await admin
+        .from('inventory_units')
+        .select('*', { count: 'exact', head: true })
+        .eq('location_id', mainWh.id)
+        .eq('status', 'IN_WAREHOUSE')
+        .ilike('sku', sku);
+      const availableQty = count || 0;
+      if (availableQty < requestedQty) {
+        partShortages.push({
+          sku,
+          requestedQty,
+          availableQty,
+          shortfall: requestedQty - availableQty,
+        });
+      }
+    }
+  }
+  partShortages.sort((a, b) => b.shortfall - a.shortfall);
+
+  return {
+    ok: true,
+    totalSelected: cleanNos.length,
+    readyCount,
+    alreadyDispatchedCount: alreadyDispatchedAllots.length,
+    unresolvableCount: unresolvableAllots.length,
+    totalUnits,
+    totalParts,
+    pendingSerialsToConvert,
+    alreadyDispatchedAllots,
+    unresolvableAllots,
+    partShortages,
+  };
+}
+
+// ── Bulk Approve Wave (Admin-only — called in batches of ~8-10 from UI) ──
+export async function bulkApproveOutboundsAction(input: {
+  allotNos: string[];
+  autoInboundMissingParts: boolean;
+  isFinalWave?: boolean;
+}): Promise<BulkApproveBatchResult> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'bulkApproveOutbounds',
+    resourceTable: 'shs_transfers',
+    logSuccess: true,
+  });
+  if (!auth.ok) {
+    return { ok: false, error: auth.error, synced: 0, alreadyDispatched: 0, failed: 0, failures: [] };
+  }
+
+  const admin = createAdminClient();
+  const { data: locations } = await admin.from('locations').select('id, name, type');
+  const locList = locations || [];
+
+  let synced = 0;
+  let alreadyDispatched = 0;
+  let failed = 0;
+  const failures: Array<{ allotNo: string; message: string }> = [];
+
+  for (const allotNo of input.allotNos) {
+    try {
+      const res = await processSingleHqAllotmentToPsmi({
+        admin,
+        allotNo,
+        actorUserId: auth.user.userId,
+        autoInboundMissingParts: input.autoInboundMissingParts,
+        locations: locList,
+        skipRevalidate: true,
+      });
+      if (res.success && res.status === 'ALREADY_DISPATCHED') {
+        alreadyDispatched += 1;
+      } else if (res.success) {
+        synced += 1;
+      } else {
+        failed += 1;
+        failures.push({ allotNo, message: res.message });
+      }
+    } catch (err: any) {
+      failed += 1;
+      failures.push({ allotNo, message: err?.message || 'Unexpected error' });
+    }
+  }
+
+  if (input.isFinalWave !== false) {
+    await invalidateShsCloudSnapshots(['hq_outbounds_log_v2']);
     revalidatePath('/shs');
     revalidatePath('/shs/outbounds');
     revalidatePath('/outbound');
     revalidatePath('/inbound');
-    return {
-      success: true,
-      message: `Successfully dispatched ${serials.length} unit(s) and ${allPartSerials.length} part(s) from ${mainWh.name} to ${toBranchLoc.name}`,
-    };
-  } catch (err: any) {
-    return { success: false, message: err.message || 'Approval execution failed' };
+    revalidatePath('/inventory');
   }
+
+  return { ok: true, synced, alreadyDispatched, failed, failures };
 }
 

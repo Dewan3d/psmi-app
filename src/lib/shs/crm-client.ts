@@ -223,7 +223,7 @@ export async function fetchCrmOrderDetail(
           sn: String(eq.sn || '').trim(),
           paygoNo: String(eq.paygo_no || eq.payGoNo || '').trim(),
           sku: String(eq.sku || '').trim(),
-          quantity: Number(eq.receivedQuantity ?? eq.actualQuantity ?? 1),
+          quantity: Number(eq.receivedQuantity || eq.actualQuantity || 1),
           status: String(eq.receivedStatusMessage || '').trim(),
         }))
         .filter((x: any) => Boolean(x.sn)),
@@ -231,7 +231,7 @@ export async function fetchCrmOrderDetail(
         .map((pt: any) => ({
           sku: String(pt.sku || '').trim(),
           quantity: Number(
-            pt.receivedQuantity ?? pt.actualQuantity ?? pt.applyForQuantity ?? 0
+            pt.receivedQuantity || pt.actualQuantity || pt.applyForQuantity || 0
           ),
         }))
         .filter((x: any) => Boolean(x.sku) && x.quantity > 0),
@@ -333,6 +333,7 @@ export async function fetchCrmSalesPage(
     pageSize?: number;
     startTime?: string;
     endTime?: string;
+    orderNo?: string;
   } = {}
 ): Promise<{ rows: CrmSaleRecord[]; total: number; totalPages: number }> {
   const res = await fetch(SALES_PAGE_ENDPOINT, {
@@ -341,7 +342,7 @@ export async function fetchCrmSalesPage(
     cache: 'no-store',
     signal: AbortSignal.timeout(15000),
     body: JSON.stringify({
-      orderNo: '',
+      orderNo: opts.orderNo || '',
       sn: '',
       contractNo: '',
       startTime: opts.startTime || '',
@@ -557,6 +558,7 @@ export async function fetchCrmAftersalesPage(
 
 // ── 5. Staff Roster (Customer Management -> SCR&DSA) ─────────
 export interface CrmStaffMember {
+  crmRecordId: string;
   crmUid: string;
   crmCode: string;
   staffName: string;
@@ -564,6 +566,7 @@ export interface CrmStaffMember {
   telephone: string | null;
   crmRole: 'SCR' | 'DSA' | 'SCR,DSA';
   isActive: boolean;
+  repertoryCount: number;
 }
 
 export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]> {
@@ -608,8 +611,10 @@ export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]
   for (const r of allRows) {
     const name = String(r.name || '').trim();
     if (!name) continue;
+    const recordId = String(r.id || '').trim();
     const uid = String(r.uid || r.id || '').trim();
     const crmCode = String(r.no || '').trim();
+    const repertoryCount = Number(r.repertoryCount || 0);
     // Use CRM "Sales Outlet" (dot) as the authoritative branch
     const salesOutlet = String(r.dot || '').trim();
     const natures: number[] = Array.isArray(r.customerNature) ? r.customerNature : [];
@@ -634,8 +639,11 @@ export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]
         prev.telephone = String(r.telephone).trim();
       }
       if (isActive) prev.isActive = true;
+      if (repertoryCount > prev.repertoryCount) prev.repertoryCount = repertoryCount;
+      if (!prev.crmRecordId && recordId) prev.crmRecordId = recordId;
     } else {
       byKey.set(dedupeKey, {
+        crmRecordId: recordId,
         crmUid: uid,
         crmCode,
         staffName: name,
@@ -643,6 +651,7 @@ export async function fetchCrmStaffList(token: string): Promise<CrmStaffMember[]
         telephone: r.telephone ? String(r.telephone).trim() : null,
         crmRole,
         isActive,
+        repertoryCount,
       });
     }
   }

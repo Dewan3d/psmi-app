@@ -19,7 +19,7 @@ import {
   canonicalizeSku,
   isAccessorySku,
 } from '@/lib/shs/ground-zero-engine';
-import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
+import { isClosedShsBranch, normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import type {
   BranchCustodianDetail,
   BranchCustodyInspectorData,
@@ -29,6 +29,9 @@ import type {
   CustodianDeviceItem,
   DateActivityItem,
   DefectiveDeviceRecord,
+  ExcludedBranchStockItem,
+  ExcludedInactiveStaffItem,
+  ExcludedShsStockSummary,
   MovementEventType,
   SkuBreakdownItem,
   StockMovementColumn,
@@ -455,7 +458,7 @@ export async function replayLiveShsLedger(opts?: {
   const snFinalState = new Map<
     string,
     {
-      status: 'IN_BRANCH' | 'IN_WAREHOUSE' | 'SOLD' | 'DAMAGED_REPAIR';
+      status: 'IN_BRANCH' | 'IN_WAREHOUSE' | 'SOLD' | 'DAMAGED_REPAIR' | 'REPOSSESSED';
       branch: string;
       sku: string;
       eventAt: string;
@@ -483,6 +486,29 @@ export async function replayLiveShsLedger(opts?: {
   };
 
   // ── STAGE A: Opening Balances from Ground Zero Baseline ──────
+  // Strip any serial already sold in a verified paid pre-cutoff CRM sale
+  const preCutoffPaidSales = await fetchAllParallel<{ sn: string | null; order_status: string | null }>(
+    (from, to) =>
+      admin
+        .from('shs_sales')
+        .select('sn, order_status')
+        .lte('order_date', asOfIso)
+        .gt('amount_paid', 0)
+        .not('sn', 'is', null)
+        .order('order_no', { ascending: true })
+        .range(from, to),
+    8,
+    1000
+  );
+  const preCutoffSoldSnSet = new Set<string>();
+  for (const s of preCutoffPaidSales) {
+    const sn = String(s.sn || '').trim().toUpperCase();
+    if (!sn) continue;
+    const st = String(s.order_status || '').trim().toLowerCase();
+    if (st.includes('pending') || st.includes('refund') || st.includes('cancel')) continue;
+    preCutoffSoldSnSet.add(sn);
+  }
+
   let openingRows = 0;
   for (const row of baselineRows) {
     const bCanon = canonicalizeGroundZeroBranch(row.branch);
@@ -494,7 +520,7 @@ export async function replayLiveShsLedger(opts?: {
       const serials = Array.isArray(row.confirmed_serials) ? row.confirmed_serials : [];
       for (const item of serials) {
         const sn = String(item?.sn || '').trim().toUpperCase();
-        if (!sn) continue;
+        if (!sn || preCutoffSoldSnSet.has(sn)) continue;
         const staff = resolveStaff(item?.holder || '', branch, item?.role || 'DSA');
         // Keep opening branch aligned with the baseline row's branch
         const effectiveBranch = branch;
@@ -605,10 +631,12 @@ export async function replayLiveShsLedger(opts?: {
     ),
   ]);
 
-  // Filter valid CRM transfers (exclude Draft & Reject Inventory Entry)
+  // Filter valid CRM transfers under strict Newton's Law:
+  // Do NOT remove stock from sender's wallet until accepted (`Inbound Completed`).
+  // Draft, Outbound Completed (unaccepted), and Reject Inventory Entry leave stock with the sender.
   const validTransfers = postTransfers.filter((t) => {
     const st = String(t.allot_status || '').trim().toLowerCase();
-    return st !== 'draft' && st !== 'reject inventory entry' && st !== 'rejected';
+    return st === 'inbound completed';
   });
 
   // Fetch shs_transfer_items for valid post-cutoff transfers safely paginated in parallel waves
@@ -638,7 +666,14 @@ export async function replayLiveShsLedger(opts?: {
     for (const items of results) {
       for (const it of items) {
         const ist = String(it.status || '').trim().toLowerCase();
-        if (ist === 'draft' || ist === 'reject inventory entry' || ist === 'rejected') continue;
+        if (
+          ist === 'draft' ||
+          ist === 'outbound completed' ||
+          ist === 'reject inventory entry' ||
+          ist === 'rejected'
+        ) {
+          continue;
+        }
         const list = itemsByAllotNo.get(it.allot_no) || [];
         list.push(it);
         itemsByAllotNo.set(it.allot_no, list);
@@ -654,16 +689,24 @@ export async function replayLiveShsLedger(opts?: {
     return true;
   });
 
-  // Filter valid approved aftersales replacements
+  // Filter valid approved aftersales (Replacements, CRM Recoveries/Repossessions, and Standalone Return & Refunds)
+  const postPaidSaleSns = new Set(
+    validSales.map((s) => String(s.sn || '').trim().toUpperCase()).filter(Boolean)
+  );
   const validAftersales = postAftersales.filter((a) => {
     const audit = String(a.audit_status || '').trim().toLowerCase();
     const repl = String(a.replacement_status || '').trim().toLowerCase();
     const wt = String(a.work_order_type || '').trim().toLowerCase();
     if (audit.includes('reject') || repl.includes('reject')) return false;
-    return (
-      (audit.includes('approv') && repl.includes('replac')) ||
-      (Boolean(a.new_serial_number) && wt.includes('replace') && audit.includes('approv'))
-    );
+    if (!audit.includes('approv')) return false;
+
+    const isReplacement =
+      repl.includes('replac') ||
+      repl.includes('complet') ||
+      (Boolean(a.new_serial_number) && wt.includes('replace'));
+    const isRecovery = wt.includes('recover') || wt.includes('reposs') || wt.includes('recycl');
+    const isReturnRefund = wt.includes('return') || wt.includes('refund');
+    return isReplacement || isRecovery || isReturnRefund;
   });
 
   // Build unified chronological timeline
@@ -1031,9 +1074,75 @@ export async function replayLiveShsLedger(opts?: {
       const dsa = resolveStaff(asRec.dsa_name || '', asBranch, 'DSA');
       const effBranch = asBranch || dsa.branch;
 
+      const wt = String(asRec.work_order_type || '').trim().toLowerCase();
       const newSn = String(asRec.new_serial_number || '').trim().toUpperCase();
       const oldSn = String(asRec.old_serial_number || '').trim().toUpperCase();
       const sku = canonicalizeSku(asRec.device_sku);
+
+      const isRecovery = wt.includes('recover') || wt.includes('reposs') || wt.includes('recycl');
+      const isReturnRefund = wt.includes('return') || wt.includes('refund');
+
+      if (isRecovery) {
+        // Approved CRM Recovery / Repossession -> isolate strictly into /shs/repossessed
+        if (oldSn && oldSn !== '--' && oldSn !== 'N/A') {
+          snOwner.delete(oldSn);
+          snFinalState.set(oldSn, {
+            status: 'REPOSSESSED',
+            branch: effBranch,
+            sku: sku || 'UNKNOWN',
+            eventAt: asRec.application_date,
+          });
+        }
+        continue;
+      }
+
+      if (isReturnRefund) {
+        // If the returned SN was reopened on a new paid sale, the refunded sale is already skipped
+        // and the reopened sale deducts -1 once. Only credit +1 back to Branch Store when the returned
+        // serial came from a pre-cutoff sale and was NOT reopened on a new post-cutoff sale.
+        if (
+          oldSn &&
+          oldSn !== '--' &&
+          oldSn !== 'N/A' &&
+          preCutoffSoldSnSet.has(oldSn) &&
+          !postPaidSaleSns.has(oldSn) &&
+          !snOwner.has(oldSn) &&
+          effBranch &&
+          effBranch !== 'Unclaimed'
+        ) {
+          const store = makeBranchStoreWallet(effBranch);
+          const unitSku = sku || 'UNKNOWN';
+          snOwner.set(oldSn, {
+            staffId: store.staffId,
+            staffName: store.staffName,
+            staffRole: store.staffRole,
+            branch: store.branch,
+            sku: unitSku,
+          });
+          snFinalState.set(oldSn, {
+            status: 'IN_BRANCH',
+            branch: store.branch,
+            sku: unitSku,
+            eventAt: asRec.application_date,
+          });
+          pushMovement({
+            staff_id: store.staffId,
+            staff_name: store.staffName,
+            staff_role: store.staffRole,
+            branch: store.branch,
+            sku: unitSku,
+            is_serialized: true,
+            serial_number: oldSn,
+            qty_delta: 1,
+            event_type: 'CRM_RETURN_REFUND',
+            source_ref: `CRM_RET:${asRec.aftersales_order_no}:${oldSn}`,
+            counterparty: asRec.customer_name || asRec.aftersales_order_no,
+            notes: `Return & Refund returned to branch store (${asRec.aftersales_order_no})`,
+            event_at: asRec.application_date,
+          });
+        }
+        continue;
+      }
 
       if (newSn && newSn !== '--' && newSn !== 'N/A') {
         const owner = snOwner.get(newSn);
@@ -1323,14 +1432,15 @@ export interface LiveBranchLedgerSnapshot {
   asOfIso: string | null;
   summaries: BranchStockSummary[];
   detailsByBranch: Record<string, BranchCustodyInspectorData>;
+  excludedStock?: ExcludedShsStockSummary;
 }
 
 export const SHS_LEDGER_CACHE_TAG = 'shs-live-ledger';
 
 const CLOUD_SNAPSHOT_KEYS = {
-  LIVE_BRANCH_SNAPSHOT: 'live_branch_snapshot_v1',
-  HQ_OUTBOUNDS_LOG: 'hq_outbounds_log_v1',
-  ANALYTICS_AGGREGATES: 'analytics_aggregates_v1',
+  LIVE_BRANCH_SNAPSHOT: 'live_branch_snapshot_v2',
+  HQ_OUTBOUNDS_LOG: 'hq_outbounds_log_v2',
+  ANALYTICS_AGGREGATES: 'analytics_aggregates_v2',
   SALES_DAILY_ROLLUP: 'sales_analytics_rollup_v1',
 } as const;
 
@@ -1417,7 +1527,7 @@ async function loadOrComputeLiveBranchSnapshot(): Promise<LiveBranchLedgerSnapsh
 
 const getCachedLiveSnapshotData = unstable_cache(
   async () => loadOrComputeLiveBranchSnapshot(),
-  ['psmi-shs-live-branch-snapshot-v2'],
+  ['psmi-shs-live-branch-snapshot-v3'],
   { revalidate: 120, tags: [SHS_LEDGER_CACHE_TAG] }
 );
 
@@ -1511,6 +1621,12 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
       asOfIso: gzConfig ? resolveGroundZeroCutoffIso(gzConfig) : null,
       summaries: [],
       detailsByBranch: {},
+      excludedStock: {
+        total_excluded_units: 0,
+        total_excluded_accessories: 0,
+        closed_branches: [],
+        inactive_staff: [],
+      },
     };
   }
 
@@ -1522,9 +1638,14 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
   }
 
   const rosterById = new Map<string, any>();
+  const rosterByNameBranch = new Map<string, any>();
   for (const r of roster) {
     if (r.crm_code) rosterById.set(r.crm_code, r);
     rosterById.set(`ROSTER:${r.id}`, r);
+    const nb = `${normStr(r.staff_name)}:::${normStr(normalizeShsBranchName(r.branch))}`;
+    if (!rosterByNameBranch.has(nb) || r.is_active !== false) {
+      rosterByNameBranch.set(nb, r);
+    }
   }
 
   // Sales aggregation (total + last 30 days) per canonical branch
@@ -1575,6 +1696,7 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
     name: string;
     role: 'SCR' | 'TSE' | 'DSA' | 'TRANSIT';
     isStore: boolean;
+    isActive: boolean;
     serials: Map<string, { qty: number; sku: string; allotNo: string; receivedDate: string }>;
     accessories: Map<string, number>;
     rawInboundUnits: number;
@@ -1596,13 +1718,17 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
 
     let st = staffMap.get(m.staff_id);
     if (!st) {
-      const rosterRec = rosterById.get(m.staff_id);
+      const rosterRec =
+        rosterById.get(m.staff_id) ||
+        rosterByNameBranch.get(`${normStr(m.staff_name)}:::${normStr(branch)}`);
       const isStore = String(m.staff_id || '').startsWith('BRANCH_STORE:') || m.staff_role === 'BRANCH_STORE';
+      const isActive = isStore || rosterRec?.is_active !== false;
       st = {
         staffId: m.staff_id,
         name: isStore ? `${branch} — Branch Store` : rosterRec?.staff_name || m.staff_name,
         role: mapCustodianRole(rosterRec?.role || m.staff_role),
         isStore,
+        isActive,
         serials: new Map(),
         accessories: new Map(),
         rawInboundUnits: 0,
@@ -1639,8 +1765,11 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
 
   const summaries: BranchStockSummary[] = [];
   const detailsByBranch: Record<string, BranchCustodyInspectorData> = {};
+  const excludedClosedBranches: ExcludedBranchStockItem[] = [];
+  const excludedInactiveStaff: ExcludedInactiveStaffItem[] = [];
 
   for (const branch of allBranches) {
+    const isClosedBranch = isClosedShsBranch(branch);
     const staffMap = branchStaffMap.get(branch) || new Map<string, StaffAccState>();
     const sales = salesByBranch.get(branch) || { total: 0, last30: 0 };
     const defectives = defectiveByBranch.get(branch) || [];
@@ -1649,10 +1778,12 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
     let tseHolding = 0;
     let dsaHolding = 0;
     let transitHolding = 0;
+    let branchExcludedInactiveUnits = 0;
 
     const unitsBySkuMap = new Map<string, number>();
     const branchNetAccBySku = new Map<string, number>();
     const custodians: BranchCustodianDetail[] = [];
+    const closedCustodians: ExcludedBranchStockItem['custodians'] = [];
 
     for (const st of staffMap.values()) {
       const activeDevices: CustodianDeviceItem[] = [];
@@ -1666,7 +1797,6 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
             allot_no: info.allotNo,
             received_date: info.receivedDate,
           });
-          unitsBySkuMap.set(info.sku, (unitsBySkuMap.get(info.sku) || 0) + 1);
         }
       }
       activeDevices.sort((a, b) => b.received_date.localeCompare(a.received_date));
@@ -1674,8 +1804,6 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
       const activeAccessories: SkuBreakdownItem[] = [];
       let custodianAccTotal = 0;
       for (const [sku, qty] of st.accessories.entries()) {
-        // Track TRUE net branch accessory balance across all wallets (so store debits & credits sum accurately)
-        branchNetAccBySku.set(sku, (branchNetAccBySku.get(sku) || 0) + qty);
         if (qty > 0) {
           activeAccessories.push({
             sku,
@@ -1688,6 +1816,69 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
       activeAccessories.sort((a, b) => b.quantity - a.quantity);
 
       const uCount = activeDevices.length;
+
+      // Closed branch: collect all remaining holdings into excludedClosedBranches (keep detailsByBranch navigable)
+      if (isClosedBranch) {
+        for (const dev of activeDevices) {
+          unitsBySkuMap.set(dev.sku, (unitsBySkuMap.get(dev.sku) || 0) + 1);
+        }
+        for (const [sku, qty] of st.accessories.entries()) {
+          branchNetAccBySku.set(sku, (branchNetAccBySku.get(sku) || 0) + qty);
+        }
+        if (st.role === 'SCR') scrHolding += uCount;
+        else if (st.role === 'TSE') tseHolding += uCount;
+        else if (st.role === 'TRANSIT') transitHolding += uCount;
+        else dsaHolding += uCount;
+
+        if (uCount > 0 || custodianAccTotal > 0) {
+          closedCustodians.push({
+            name: st.name,
+            role: st.role,
+            units: uCount,
+            accessories: custodianAccTotal,
+            is_active: st.isActive,
+          });
+        }
+        if (uCount > 0 || custodianAccTotal > 0 || st.deductedSalesCount > 0) {
+          custodians.push({
+            name: st.name,
+            role: st.role,
+            is_active: st.isActive,
+            units: uCount,
+            raw_inbound_units: st.rawInboundUnits,
+            deducted_sales_count: st.deductedSalesCount,
+            accessories_count: custodianAccTotal,
+            devices: activeDevices,
+            accessories: activeAccessories,
+          });
+        }
+        continue;
+      }
+
+      // Active branch, INACTIVE (Abnormal) staff: exclude from active totals & list in excludedInactiveStaff
+      if (!st.isActive) {
+        if (uCount > 0 || custodianAccTotal > 0) {
+          branchExcludedInactiveUnits += uCount;
+          excludedInactiveStaff.push({
+            branch,
+            staff_id: st.staffId,
+            name: st.name,
+            role: st.role,
+            units: uCount,
+            accessories: custodianAccTotal,
+          });
+        }
+        continue;
+      }
+
+      // Active branch, ACTIVE staff: include in live active branch counts
+      for (const dev of activeDevices) {
+        unitsBySkuMap.set(dev.sku, (unitsBySkuMap.get(dev.sku) || 0) + 1);
+      }
+      for (const [sku, qty] of st.accessories.entries()) {
+        branchNetAccBySku.set(sku, (branchNetAccBySku.get(sku) || 0) + qty);
+      }
+
       if (st.role === 'SCR') scrHolding += uCount;
       else if (st.role === 'TSE') tseHolding += uCount;
       else if (st.role === 'TRANSIT') transitHolding += uCount;
@@ -1697,6 +1888,7 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
         custodians.push({
           name: st.name,
           role: st.role,
+          is_active: true,
           units: uCount,
           raw_inbound_units: st.rawInboundUnits,
           deducted_sales_count: st.deductedSalesCount,
@@ -1737,6 +1929,35 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
     const totalUnits = scrHolding + tseHolding + dsaHolding + transitHolding;
     const totalAccessories = accessoriesBySku.reduce((sum, item) => sum + item.quantity, 0);
 
+    detailsByBranch[branch] = {
+      branch,
+      total_units: totalUnits,
+      scr_holding: scrHolding,
+      tse_holding: tseHolding,
+      dsa_holding: dsaHolding,
+      transit_holding: transitHolding,
+      defective_count: defectives.length,
+      defective_devices: defectives,
+      accessories_count: totalAccessories,
+      total_sales: sales.total,
+      custodians,
+      units_by_sku: unitsBySku,
+      accessories_by_sku: accessoriesBySku,
+    };
+
+    if (isClosedBranch) {
+      if (totalUnits > 0 || totalAccessories > 0) {
+        closedCustodians.sort((a, b) => b.units - a.units || a.name.localeCompare(b.name));
+        excludedClosedBranches.push({
+          branch,
+          units: totalUnits,
+          accessories: totalAccessories,
+          custodians: closedCustodians,
+        });
+      }
+      continue;
+    }
+
     const dailyRate = sales.last30 > 0 ? sales.last30 / 30 : 0.2;
     const daysLeft = totalUnits > 0 ? Math.round(totalUnits / (dailyRate || 1)) : 0;
 
@@ -1753,6 +1974,8 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
 
     summaries.push({
       branch,
+      is_closed_branch: false,
+      excluded_inactive_units: branchExcludedInactiveUnits,
       total_units: totalUnits,
       scr_holding: scrHolding,
       tse_holding: tseHolding,
@@ -1774,22 +1997,6 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
           accessories_count: c.accessories_count,
         })),
     });
-
-    detailsByBranch[branch] = {
-      branch,
-      total_units: totalUnits,
-      scr_holding: scrHolding,
-      tse_holding: tseHolding,
-      dsa_holding: dsaHolding,
-      transit_holding: transitHolding,
-      defective_count: defectives.length,
-      defective_devices: defectives,
-      accessories_count: totalAccessories,
-      total_sales: sales.total,
-      custodians,
-      units_by_sku: unitsBySku,
-      accessories_by_sku: accessoriesBySku,
-    };
   }
 
   summaries.sort((a, b) => {
@@ -1797,11 +2004,27 @@ async function computeLiveBranchLedgerSnapshotInternal(): Promise<LiveBranchLedg
     return b.total_sales - a.total_sales;
   });
 
+  excludedClosedBranches.sort((a, b) => b.units - a.units || a.branch.localeCompare(b.branch));
+  excludedInactiveStaff.sort((a, b) => b.units - a.units || a.branch.localeCompare(b.branch));
+
+  const totalExcludedUnits =
+    excludedClosedBranches.reduce((s, b) => s + b.units, 0) +
+    excludedInactiveStaff.reduce((s, st) => s + st.units, 0);
+  const totalExcludedAccessories =
+    excludedClosedBranches.reduce((s, b) => s + b.accessories, 0) +
+    excludedInactiveStaff.reduce((s, st) => s + st.accessories, 0);
+
   return {
     hasLiveData: true,
     asOfIso: gzConfig ? resolveGroundZeroCutoffIso(gzConfig) : null,
     summaries,
     detailsByBranch,
+    excludedStock: {
+      total_excluded_units: totalExcludedUnits,
+      total_excluded_accessories: totalExcludedAccessories,
+      closed_branches: excludedClosedBranches,
+      inactive_staff: excludedInactiveStaff,
+    },
   };
 }
 
@@ -2352,7 +2575,7 @@ async function computeHqOutboundsLogInternal(): Promise<{
       (from, to) =>
         admin
           .from('shs_transfers')
-          .select('allot_no, allot_time, allot_status, sender, receiver, to_branch, is_from_hq')
+          .select('allot_no, allot_time, allot_status, sender, receiver, to_branch, is_from_hq, psmi_sync_status')
           .eq('is_from_hq', true)
           .order('allot_time', { ascending: false })
           .order('allot_no', { ascending: true })
@@ -2375,7 +2598,7 @@ async function computeHqOutboundsLogInternal(): Promise<{
 
   const validHq = hqTransfers.filter((t) => {
     const st = String(t.allot_status || '').trim().toLowerCase();
-    return st !== 'draft' && st !== 'reject inventory entry' && st !== 'rejected';
+    return st === 'inbound completed';
   });
 
   // Paginate items per chunk of 30 orders in 1 parallel wave (cannot hit PostgREST 1,000-row cap)
@@ -2450,12 +2673,19 @@ async function computeHqOutboundsLogInternal(): Promise<{
     const allotTime = String(o.allot_time || '').trim();
     const senderRaw = String(o.sender || 'Central Warehouse').trim();
     const receiverRaw = String(o.receiver || '').trim();
-    if (isHqEntity(receiverRaw)) continue;
+    // Show ALL transfers from HQ to any branch — INCLUDING Lagos HQ recipients (skip only Central Warehouse self-transfers)
+    if (normStr(receiverRaw).includes('central warehouse')) continue;
 
-    const toCanon = canonicalizeGroundZeroBranch(o.to_branch, allotTime);
-    const toBranch = !toCanon.isUnclaimed
-      ? toCanon.branch
-      : staffBranch.get(normStr(receiverRaw)) || 'Other';
+    const rawToLower = normStr(o.to_branch);
+    let toBranch: string;
+    if (rawToLower === 'lagos hq' || rawToLower.includes('lagos hq')) {
+      toBranch = 'Lagos HQ';
+    } else {
+      const toCanon = canonicalizeGroundZeroBranch(o.to_branch, allotTime);
+      toBranch = !toCanon.isUnclaimed
+        ? toCanon.branch
+        : staffBranch.get(normStr(receiverRaw)) || 'Other';
+    }
 
     const itemStats = itemsByAllot.get(allotNo);
     const unitsCount = itemStats?.units || 0;
@@ -2468,7 +2698,11 @@ async function computeHqOutboundsLogInternal(): Promise<{
       : '';
 
     const isPostCutoff = allotTime >= '2026-09-29';
-    const alreadyDispatched = txnNotes.some((n) => n.includes(allotNo));
+    const syncStatus = String(o.psmi_sync_status || '').trim().toUpperCase();
+    const alreadyDispatched =
+      txnNotes.some((n) => n.includes(allotNo)) ||
+      syncStatus === 'SYNCED' ||
+      syncStatus === 'ALREADY_DISPATCHED';
     const isUnmappedBranch = !toBranch || toBranch === 'Other';
     const isEmptyOrder = unitsCount === 0 && partsCount === 0;
     const hasIssue = isUnmappedBranch || isEmptyOrder;

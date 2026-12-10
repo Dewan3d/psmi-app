@@ -991,9 +991,18 @@ export async function getRepossessedUnitsAction() {
     unitQuery = unitQuery.eq('location_id', auth.user.locationId);
   }
 
-  const [{ data: units }, { data: locs }] = await Promise.all([
+  const [{ data: units }, { data: locs }, { data: crmRecoveries }] = await Promise.all([
     unitQuery,
     admin.from('locations').select('id, name'),
+    admin
+      .from('shs_aftersales_records')
+      .select(
+        'aftersales_order_no, sales_order_no, application_date, branch, customer_name, dsa_name, device_sku, old_serial_number, work_order_type, audit_status'
+      )
+      .ilike('audit_status', '%approv%')
+      .or('work_order_type.ilike.%recover%,work_order_type.ilike.%reposs%,work_order_type.ilike.%recycl%')
+      .order('application_date', { ascending: false })
+      .limit(500),
   ]);
   const locMap = new Map<string, string>((locs || []).map((l) => [l.id, l.name]));
 
@@ -1030,20 +1039,71 @@ export async function getRepossessedUnitsAction() {
     }
   }
 
-  const rows = (units || []).map((u) => {
+  const crmMetaBySn = new Map<string, any>();
+  for (const r of crmRecoveries || []) {
+    const sn = String(r.old_serial_number || '').trim().toUpperCase();
+    if (sn && sn !== '--' && sn !== 'N/A' && !crmMetaBySn.has(sn)) {
+      crmMetaBySn.set(sn, r);
+    }
+  }
+
+  const seenSns = new Set<string>();
+  const rows: Array<{
+    serial_number: string;
+    sku: string;
+    current_location: string;
+    source_branch: string;
+    return_date: string;
+    customer_name: string | null;
+    linked_order_no: string | null;
+    notes: string | null;
+    source: 'BRANCH_SCAN' | 'CRM_RECOVERY';
+    can_inspect_in_inventory: boolean;
+  }> = [];
+
+  for (const u of units || []) {
+    const snKey = String(u.serial_number || '').trim().toUpperCase();
+    seenSns.add(snKey);
     const meta = txnMetaMap.get(u.serial_number);
-    return {
+    const crmMeta = crmMetaBySn.get(snKey);
+    rows.push({
       serial_number: u.serial_number,
       sku: u.sku,
       current_location: locMap.get(u.location_id) || 'Unknown',
-      source_branch: meta?.fromBranch || locMap.get(u.location_id) || 'Unknown',
-      return_date: meta?.returnDate || u.updated_at,
-      customer_name: meta?.customerName || null,
-      linked_order_no: meta?.linkedOrderNo || null,
-      notes: meta?.notes || null,
-    };
-  });
+      source_branch:
+        meta?.fromBranch || crmMeta?.branch || locMap.get(u.location_id) || 'Unknown',
+      return_date: meta?.returnDate || crmMeta?.application_date || u.updated_at,
+      customer_name: meta?.customerName || crmMeta?.customer_name || null,
+      linked_order_no: meta?.linkedOrderNo || crmMeta?.sales_order_no || crmMeta?.aftersales_order_no || null,
+      notes:
+        meta?.notes ||
+        (crmMeta ? `CRM ${crmMeta.work_order_type || 'Recovery'} (${crmMeta.aftersales_order_no})` : null),
+      source: meta ? 'BRANCH_SCAN' : crmMeta ? 'CRM_RECOVERY' : 'BRANCH_SCAN',
+      can_inspect_in_inventory: true,
+    });
+  }
 
+  // Also include approved CRM Recovery records not yet present in `inventory_units`
+  for (const r of crmRecoveries || []) {
+    const snClean = String(r.old_serial_number || '').trim();
+    const snKey = snClean.toUpperCase();
+    if (!snClean || snKey === '--' || snKey === 'N/A' || seenSns.has(snKey)) continue;
+    seenSns.add(snKey);
+    rows.push({
+      serial_number: snClean,
+      sku: r.device_sku || 'SHS-RECOVERY',
+      current_location: r.branch || 'Branch',
+      source_branch: r.branch || 'Unknown',
+      return_date: r.application_date || new Date().toISOString(),
+      customer_name: r.customer_name || null,
+      linked_order_no: r.sales_order_no || r.aftersales_order_no || null,
+      notes: `CRM ${r.work_order_type || 'Recovery'} (${r.aftersales_order_no})`,
+      source: 'CRM_RECOVERY',
+      can_inspect_in_inventory: false,
+    });
+  }
+
+  rows.sort((a, b) => String(b.return_date).localeCompare(String(a.return_date)));
   return { ok: true as const, rows };
 }
 

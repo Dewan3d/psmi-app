@@ -20,6 +20,7 @@ import {
 import type {
   BranchStockSummary,
   BranchCustodyInspectorData,
+  ExcludedShsStockSummary,
   StaffCustodyHistoryData,
   StaffTransactionRecord,
   StaffSaleHistoryItem,
@@ -85,6 +86,52 @@ function normStaffName(s?: string | null): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
+}
+
+export async function getExcludedShsStockAction(): Promise<ExcludedShsStockSummary> {
+  const empty: ExcludedShsStockSummary = {
+    total_excluded_units: 0,
+    total_excluded_accessories: 0,
+    closed_branches: [],
+    inactive_staff: [],
+  };
+
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER', 'SCR'],
+    actionName: 'getExcludedShsStock',
+    resourceTable: 'shs_snapshots',
+  });
+  if (!auth.ok) return empty;
+
+  try {
+    const live = await buildLiveBranchLedgerSnapshot();
+    const excluded = live.excludedStock || empty;
+
+    const scrBranch = await getScrAssignedBranch();
+    if (scrBranch) {
+      if (!scrBranch.locationName) return empty;
+      const targetCanon = (
+        resolvePsmiLocationName(scrBranch.locationName) || scrBranch.locationName
+      )
+        .trim()
+        .toLowerCase();
+      const filteredStaff = excluded.inactive_staff.filter((s) => {
+        const b = (resolvePsmiLocationName(s.branch) || s.branch).trim().toLowerCase();
+        return b === targetCanon;
+      });
+      return {
+        total_excluded_units: filteredStaff.reduce((sum, s) => sum + s.units, 0),
+        total_excluded_accessories: filteredStaff.reduce((sum, s) => sum + s.accessories, 0),
+        closed_branches: [],
+        inactive_staff: filteredStaff,
+      };
+    }
+
+    return excluded;
+  } catch (err) {
+    console.error('getExcludedShsStockAction error:', err);
+    return empty;
+  }
 }
 
 export async function getBranchSummaries(): Promise<BranchStockSummary[]> {

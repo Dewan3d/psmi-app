@@ -12,10 +12,13 @@ import {
   RefreshCw,
   Boxes,
   AlertTriangle,
-  ChevronRight,
+  Archive,
+  UserX,
+  X,
 } from 'lucide-react';
-import { getBranchSummaries } from '@/actions/shs/integrity-engine';
-import type { BranchStockSummary } from '@/lib/types/shs';
+import { getBranchSummaries, getExcludedShsStockAction } from '@/actions/shs/integrity-engine';
+import type { BranchStockSummary, ExcludedShsStockSummary } from '@/lib/types/shs';
+import { ModalWrapper } from '../../components/modal-wrapper';
 import { useUser } from '../../components/user-context';
 
 type StatusFilter = 'ALL' | 'CRITICAL' | 'LOW_STOCK' | 'HEALTHY';
@@ -29,6 +32,8 @@ function getStatusBadgeClasses(status: 'HEALTHY' | 'LOW_STOCK' | 'CRITICAL'): st
 export default function ShsBranchStockRecordsPage() {
   const { isAdmin, isScr } = useUser();
   const [summaries, setSummaries] = useState<BranchStockSummary[]>([]);
+  const [excludedStock, setExcludedStock] = useState<ExcludedShsStockSummary | null>(null);
+  const [showExcludedModal, setShowExcludedModal] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [branchQuery, setBranchQuery] = useState('');
@@ -38,8 +43,12 @@ export default function ShsBranchStockRecordsPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const data = await getBranchSummaries();
+      const [data, excluded] = await Promise.all([
+        getBranchSummaries(),
+        getExcludedShsStockAction(),
+      ]);
       setSummaries(data);
+      setExcludedStock(excluded);
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load branch stock records.');
     } finally {
@@ -117,6 +126,21 @@ export default function ShsBranchStockRecordsPage() {
               </button>
             ))}
           </div>
+
+          {excludedStock &&
+            (excludedStock.total_excluded_units > 0 ||
+              excludedStock.closed_branches.length > 0 ||
+              excludedStock.inactive_staff.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setShowExcludedModal(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums"
+                title="View CRM stock held by inactive staff or closed branches (excluded from active totals)"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                Excluded ({excludedStock.total_excluded_units.toLocaleString()})
+              </button>
+            )}
 
           <button
             type="button"
@@ -278,6 +302,136 @@ export default function ShsBranchStockRecordsPage() {
             </Link>
           ))}
         </div>
+      )}
+
+      {/* ── Excluded Stock Audit Modal (Inactive Staff & Closed Branches) ── */}
+      {showExcludedModal && excludedStock && (
+        <ModalWrapper
+          isOpen={showExcludedModal}
+          onClose={() => setShowExcludedModal(false)}
+          maxWidth="max-w-3xl"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-amber-50/60">
+              <div className="flex items-center gap-2.5">
+                <Archive className="w-5 h-5 text-amber-700 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Excluded Stock — Inactive Staff &amp; Closed Branches
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Excluded from Active Branch stock totals by default ({excludedStock.total_excluded_units.toLocaleString()} SHS units, {excludedStock.total_excluded_accessories.toLocaleString()} accessories).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExcludedModal(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-6">
+              {/* Closed Branches */}
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+                  Closed Branches ({excludedStock.closed_branches.length})
+                </h3>
+                {excludedStock.closed_branches.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    No closed-branch balances found.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {excludedStock.closed_branches.map((cb) => (
+                      <div
+                        key={cb.branch}
+                        className="border border-slate-200 rounded-xl p-4 bg-slate-50/70"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <Link
+                            href={`/shs/${encodeURIComponent(cb.branch)}`}
+                            onClick={() => setShowExcludedModal(false)}
+                            className="font-semibold text-sm text-slate-900 hover:text-indigo-700"
+                          >
+                            {cb.branch} Branch (Closed) →
+                          </Link>
+                          <span className="text-xs font-bold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full tabular-nums">
+                            {cb.units.toLocaleString()} units
+                            {cb.accessories > 0 ? ` • +${cb.accessories} acc` : ''}
+                          </span>
+                        </div>
+                        {cb.custodians.length > 0 && (
+                          <div className="divide-y divide-slate-200/70 text-xs">
+                            {cb.custodians.map((c) => (
+                              <div
+                                key={`${cb.branch}-${c.name}`}
+                                className="py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <span className="text-slate-700">
+                                  {c.name}{' '}
+                                  <span className="text-slate-400">({c.role})</span>
+                                </span>
+                                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                                  {c.units} units
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Inactive Staff */}
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+                  <UserX className="w-3.5 h-3.5 text-slate-500" />
+                  Inactive / Disabled Staff in Active Branches ({excludedStock.inactive_staff.length})
+                </h3>
+                {excludedStock.inactive_staff.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    No inactive staff currently hold stock in active branches.
+                  </p>
+                ) : (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                        <tr>
+                          <th className="px-3.5 py-2.5">Branch</th>
+                          <th className="px-3.5 py-2.5">Staff Name</th>
+                          <th className="px-3.5 py-2.5">Role</th>
+                          <th className="px-3.5 py-2.5 text-right">Units</th>
+                          <th className="px-3.5 py-2.5 text-right">Accessories</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {excludedStock.inactive_staff.map((st) => (
+                          <tr key={`${st.branch}-${st.staff_id}`} className="hover:bg-slate-50">
+                            <td className="px-3.5 py-2 font-medium text-slate-900">{st.branch}</td>
+                            <td className="px-3.5 py-2 text-slate-700">{st.name}</td>
+                            <td className="px-3.5 py-2 text-slate-500">{st.role}</td>
+                            <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                              {st.units}
+                            </td>
+                            <td className="px-3.5 py-2 text-right font-mono text-slate-600 tabular-nums">
+                              {st.accessories}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </ModalWrapper>
       )}
     </div>
   );

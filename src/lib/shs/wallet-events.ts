@@ -129,7 +129,7 @@ export async function recordBranchScanWalletEvent(input: {
       await admin
         .from('staff_wallet_movements')
         .upsert(rows, { onConflict: 'staff_id,source_ref', ignoreDuplicates: true });
-      await invalidateShsCloudSnapshots(['live_branch_snapshot_v1']);
+      await invalidateShsCloudSnapshots(['live_branch_snapshot_v2']);
       clearLiveLedgerSnapshotCache();
     }
   } catch {

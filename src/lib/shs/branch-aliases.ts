@@ -11,6 +11,8 @@ const BASE_SHS_BRANCH_MERGER_MAP: Record<string, string> = {
   kaduna: 'SABO',
   sabo: 'SABO',
   oyo: 'IBADAN',
+  'oyo town': 'IBADAN',
+  'oyo-town': 'IBADAN',
   olodo: 'IBADAN',
   saki: 'IBADAN',
   ibadan: 'IBADAN',
@@ -62,7 +64,22 @@ const PSMI_LOCATION_ALIAS_MAP: Record<string, string> = {
   'ondo town': 'Ondo Town',
   'abule-egba': 'Abule-Egba',
   'abule egba': 'Abule-Egba',
+  'oyo town': 'Ibadan',
+  'oyo-town': 'Ibadan',
+  'lagos hq': 'Lagos HQ',
 };
+
+/**
+ * Closed / inactive branches whose remaining Bluetti CRM wallets are excluded
+ * from Active Branch stock totals by default (and shown in the Excluded/Recall audit view).
+ */
+export const CLOSED_SHS_BRANCHES = new Set<string>(['offa', 'ayingba']);
+
+export function isClosedShsBranch(branch?: string | null): boolean {
+  const clean = String(branch || '').trim().toLowerCase();
+  if (!clean) return false;
+  return CLOSED_SHS_BRANCHES.has(clean);
+}
 
 /**
  * Extracts a YYYY-MM-DD prefix from an ISO or CRM timestamp string, or returns null.

@@ -22,6 +22,8 @@ export default function RepossessedStockPage() {
       customer_name: string | null;
       linked_order_no: string | null;
       notes: string | null;
+      source?: 'BRANCH_SCAN' | 'CRM_RECOVERY';
+      can_inspect_in_inventory?: boolean;
     }>
   >([]);
   const [loading, setLoading] = useState(true);
@@ -82,7 +84,7 @@ export default function RepossessedStockPage() {
           <div>
             <h1 className="text-xl font-bold text-slate-900">Repossessed Stock Holding</h1>
             <p className="text-xs text-slate-500">
-              Recovered / Order Recycle devices held strictly separate from active sellable warehouse inventory until inspected and cleared.
+              Recovered devices from Bluetti CRM Recovery work orders and Branch Scan returns to HQ — held strictly separate from active sellable inventory until inspected and cleared.
             </p>
           </div>
         </div>
@@ -165,7 +167,18 @@ export default function RepossessedStockPage() {
                 filtered.map((r) => (
                   <tr key={r.serial_number} className="hover:bg-slate-50/70">
                     <td className="px-4 py-2.5">
-                      <div className="font-mono font-bold text-slate-900">{r.serial_number}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold text-slate-900">{r.serial_number}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            r.source === 'CRM_RECOVERY'
+                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                              : 'bg-purple-50 text-purple-700 border border-purple-200'
+                          }`}
+                        >
+                          {r.source === 'CRM_RECOVERY' ? 'CRM Recovery' : 'Branch Scan'}
+                        </span>
+                      </div>
                       <div className="font-mono text-[11px] text-slate-500">{r.sku}</div>
                     </td>
                     <td className="px-4 py-2.5 font-medium text-slate-800">{r.source_branch}</td>
@@ -181,22 +194,28 @@ export default function RepossessedStockPage() {
                     <td className="px-4 py-2.5 text-slate-600 max-w-xs truncate">{r.notes || '—'}</td>
                     {isAdmin && (
                       <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={busySn === r.serial_number}
-                          onClick={() => handleAction(r.serial_number, 'MOVE_TO_REPAIR')}
-                          className="px-2.5 py-1 text-[11px] font-semibold rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <Wrench className="w-3 h-3" /> Repair
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busySn === r.serial_number}
-                          onClick={() => handleAction(r.serial_number, 'CLEAR_TO_WAREHOUSE')}
-                          className="px-2.5 py-1 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
-                        >
-                          Clear to Warehouse
-                        </button>
+                        {r.can_inspect_in_inventory !== false ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busySn === r.serial_number}
+                              onClick={() => handleAction(r.serial_number, 'MOVE_TO_REPAIR')}
+                              className="px-2.5 py-1 text-[11px] font-semibold rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Wrench className="w-3 h-3" /> Repair
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busySn === r.serial_number}
+                              onClick={() => handleAction(r.serial_number, 'CLEAR_TO_WAREHOUSE')}
+                              className="px-2.5 py-1 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                            >
+                              Clear to Warehouse
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Awaiting HQ Scan-In</span>
+                        )}
                       </td>
                     )}
                   </tr>

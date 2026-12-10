@@ -595,7 +595,18 @@ function BranchScanPageInner() {
             MODE 1: HOME — TWO CLEAR ACTION CARDS
            ============================================================ */}
         {mode === 'home' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+          <div className="space-y-4 pt-1">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+              <p>
+                <strong className="text-slate-900">HQ Returns &amp; Faulty Stock:</strong> Routine
+                SHS transfers sync automatically from Bluetti CRM. Use{' '}
+                <strong className="text-slate-900">Branch Scan</strong> to send{' '}
+                <strong>repossessed</strong> or <strong>faulty / defective</strong> units back to
+                HQ, or to confirm incoming physical deliveries.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <button
               type="button"
               onClick={() => {
@@ -616,7 +627,7 @@ function BranchScanPageInner() {
                   <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
                 </div>
                 <p className="text-xs text-indigo-100 mt-1">
-                  Dispatch multiple devices across SKUs and accessories to another branch or HQ.
+                  Return repossessed or faulty devices to HQ, or dispatch items to another branch.
                 </p>
               </div>
             </button>
@@ -647,11 +658,12 @@ function BranchScanPageInner() {
                   <ArrowRight className="w-5 h-5 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-1 transition-transform" />
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  Scan received items to claim from a branch, confirm incoming shipments, or approve
-                  claims.
+                  Confirm incoming faulty/repossessed returns at HQ, verify branch deliveries, or
+                  approve claims.
                 </p>
               </div>
             </button>
+            </div>
           </div>
         )}
 

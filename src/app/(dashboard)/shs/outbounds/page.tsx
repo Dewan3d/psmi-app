@@ -26,7 +26,10 @@ import {
 } from '@/actions/shs/integrity-engine';
 import {
   approveUnmatchedAllotmentAction,
+  previewBulkOutboundsAction,
+  bulkApproveOutboundsAction,
   type PartShortage,
+  type BulkOutboundsPreviewResult,
 } from '@/actions/shs/reconciliation-bridge';
 import type {
   BranchOutboundRecord,
@@ -38,6 +41,13 @@ import { ModalWrapper } from '../../components/modal-wrapper';
 import { useUser } from '../../components/user-context';
 
 const ITEMS_PER_PAGE = 12;
+
+function formatBranchLabel(branch: string): string {
+  const clean = String(branch || '').trim();
+  if (!clean) return 'Unknown Branch';
+  if (clean.toLowerCase() === 'lagos hq') return 'Lagos HQ';
+  return `${clean} Branch`;
+}
 
 function getStatusBadgeClasses(status: 'HEALTHY' | 'LOW_STOCK' | 'CRITICAL'): string {
   if (status === 'HEALTHY') return 'bg-emerald-100 text-emerald-700';
@@ -83,6 +93,21 @@ export default function ShsBranchOutboundsPage() {
     allotNo: string;
     shortages: PartShortage[];
     message: string;
+  } | null>(null);
+
+  // Bulk Catch-Up State (Admin-only, post 29/09/2026)
+  const [selectedPendingNos, setSelectedPendingNos] = useState<string[]>([]);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkPreviewLoading, setBulkPreviewLoading] = useState(false);
+  const [bulkPreview, setBulkPreview] = useState<BulkOutboundsPreviewResult | null>(null);
+  const [bulkAutoInboundParts, setBulkAutoInboundParts] = useState(true);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    done: number;
+    total: number;
+    synced: number;
+    alreadyDispatched: number;
+    failed: number;
   } | null>(null);
 
   const loadData = async () => {
@@ -198,6 +223,122 @@ export default function ShsBranchOutboundsPage() {
     const start = (reorderPage - 1) * ITEMS_PER_PAGE;
     return summaries.slice(start, start + ITEMS_PER_PAGE);
   }, [summaries, reorderPage]);
+
+  const approvablePending = useMemo(
+    () => filteredPending.filter((o) => !o.hasIssue),
+    [filteredPending]
+  );
+
+  const selectedPendingSet = useMemo(() => new Set(selectedPendingNos), [selectedPendingNos]);
+
+  const toggleSelectPending = (allotNo: string) => {
+    setSelectedPendingNos((prev) =>
+      prev.includes(allotNo) ? prev.filter((x) => x !== allotNo) : [...prev, allotNo]
+    );
+  };
+
+  const toggleSelectAllPending = () => {
+    const allNos = approvablePending.map((o) => o.allot_no);
+    if (allNos.length > 0 && allNos.every((n) => selectedPendingSet.has(n))) {
+      setSelectedPendingNos([]);
+    } else {
+      setSelectedPendingNos(allNos);
+    }
+  };
+
+  const openBulkCatchUpModal = async (targetNos?: string[]) => {
+    if (!isAdmin) return;
+    const nos =
+      targetNos && targetNos.length > 0
+        ? targetNos
+        : selectedPendingNos.length > 0
+          ? selectedPendingNos
+          : approvablePending.map((o) => o.allot_no);
+    if (nos.length === 0) return;
+    setSelectedPendingNos(nos);
+    setBulkModalOpen(true);
+    setBulkPreview(null);
+    setBulkProgress(null);
+    setBulkPreviewLoading(true);
+    try {
+      const preview = await previewBulkOutboundsAction(nos);
+      setBulkPreview(preview);
+    } catch (err: any) {
+      setBulkPreview({
+        ok: false,
+        error: err?.message || 'Failed preparing bulk outbound preview.',
+        totalSelected: nos.length,
+        readyCount: 0,
+        alreadyDispatchedCount: 0,
+        unresolvableCount: 0,
+        totalUnits: 0,
+        totalParts: 0,
+        pendingSerialsToConvert: 0,
+        alreadyDispatchedAllots: [],
+        unresolvableAllots: [],
+        partShortages: [],
+      });
+    } finally {
+      setBulkPreviewLoading(false);
+    }
+  };
+
+  const runBulkCatchUpApproval = async () => {
+    if (!isAdmin || selectedPendingNos.length === 0 || bulkRunning) return;
+    setBulkRunning(true);
+    setFeedback(null);
+
+    const waveSize = 8;
+    const total = selectedPendingNos.length;
+    let done = 0;
+    let synced = 0;
+    let alreadyDispatched = 0;
+    let failed = 0;
+    const allFailures: Array<{ allotNo: string; message: string }> = [];
+
+    setBulkProgress({ done: 0, total, synced: 0, alreadyDispatched: 0, failed: 0 });
+
+    try {
+      for (let i = 0; i < total; i += waveSize) {
+        const wave = selectedPendingNos.slice(i, i + waveSize);
+        const isFinalWave = i + waveSize >= total;
+        const res = await bulkApproveOutboundsAction({
+          allotNos: wave,
+          autoInboundMissingParts: bulkAutoInboundParts,
+          isFinalWave,
+        });
+        if (!res.ok) {
+          failed += wave.length;
+          allFailures.push({ allotNo: wave[0], message: res.error || 'Batch failed' });
+        } else {
+          synced += res.synced;
+          alreadyDispatched += res.alreadyDispatched;
+          failed += res.failed;
+          allFailures.push(...res.failures);
+        }
+        done = Math.min(total, i + wave.length);
+        setBulkProgress({ done, total, synced, alreadyDispatched, failed });
+      }
+
+      setBulkModalOpen(false);
+      setSelectedPendingNos([]);
+      setFeedback({
+        type: failed > 0 && synced === 0 ? 'error' : 'success',
+        message:
+          `Bulk catch-up complete: ${synced} recorded in PSMI /outbound` +
+          (alreadyDispatched > 0 ? `, ${alreadyDispatched} deduplicated (already dispatched)` : '') +
+          (failed > 0 ? `, ${failed} skipped/failed (${allFailures[0]?.allotNo}: ${allFailures[0]?.message})` : '.'),
+      });
+      await loadData();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Bulk outbound approval interrupted.',
+      });
+    } finally {
+      setBulkRunning(false);
+    }
+  };
 
   const handleAdminProcessOutbound = (
     allotNo: string,
@@ -506,7 +647,7 @@ export default function ShsBranchOutboundsPage() {
                       </td>
                       <td className="p-4">
                         <span className="inline-flex items-center rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-900">
-                          {o.to_branch} Branch
+                          {formatBranchLabel(o.to_branch)}
                         </span>
                       </td>
                       <td className="p-4">
@@ -592,17 +733,50 @@ export default function ShsBranchOutboundsPage() {
         <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ShieldAlert className="w-5 h-5 text-amber-600" />
-            <h2 className="text-lg font-semibold text-slate-900">
-              Pending & Unprocessed Outbounds (Post Cut-off)
-            </h2>
-            <span className="rounded-full bg-amber-100 px-3 py-0.5 text-xs font-semibold text-amber-800 font-mono tabular-nums">
-              {filteredPending.length} Pending
-            </span>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Pending &amp; Unprocessed Outbounds (Post 29/09/2026)
+                </h2>
+                <span className="rounded-full bg-amber-100 px-3 py-0.5 text-xs font-semibold text-amber-800 font-mono tabular-nums">
+                  {filteredPending.length} Pending
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                All HQ dispatches (including Lagos HQ) stage here as Pending for Admin review before recording in PSMI Outbound.
+              </p>
+            </div>
           </div>
 
-          {!isAdmin && (
+          {isAdmin ? (
+            approvablePending.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isPending || bulkRunning}
+                  onClick={toggleSelectAllPending}
+                  className="px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer disabled:opacity-50"
+                >
+                  {approvablePending.every((o) => selectedPendingSet.has(o.allot_no))
+                    ? 'Clear Selection'
+                    : `Select All Pending (${approvablePending.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={isPending || bulkRunning}
+                  onClick={() => openBulkCatchUpModal()}
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {selectedPendingNos.length > 0
+                    ? `Bulk Approve Selected (${selectedPendingNos.length})`
+                    : `Bulk Catch-Up All (${approvablePending.length})`}
+                </button>
+              </div>
+            )
+          ) : (
             <span className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
-              Automatic outbound processing is restricted to Admins
+              Outbound approval is restricted to Admins
             </span>
           )}
         </div>
@@ -617,9 +791,10 @@ export default function ShsBranchOutboundsPage() {
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-50 text-slate-500 text-xs font-semibold uppercase tracking-wider border-b border-slate-200">
                   <tr>
+                    {isAdmin && <th className="p-4 w-10">Sel</th>}
                     <th className="p-4">Date Sent</th>
                     <th className="p-4">Allotment No</th>
-                    <th className="p-4">Destination Branch & Recipient</th>
+                    <th className="p-4">Destination Branch &amp; Recipient</th>
                     <th className="p-4">Shipment Items</th>
                     <th className="p-4">Status / Issue</th>
                     <th className="p-4 text-right">Admin Action</th>
@@ -628,6 +803,18 @@ export default function ShsBranchOutboundsPage() {
                 <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                   {paginatedPending.map((o) => (
                     <tr key={o.allot_no} className="hover:bg-slate-50/80 transition-colors">
+                      {isAdmin && (
+                        <td className="p-4">
+                          <input
+                            type="checkbox"
+                            disabled={o.hasIssue || bulkRunning}
+                            checked={selectedPendingSet.has(o.allot_no)}
+                            onChange={() => toggleSelectPending(o.allot_no)}
+                            aria-label={`Select allotment ${o.allot_no}`}
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-40"
+                          />
+                        </td>
+                      )}
                       <td className="p-4 whitespace-nowrap font-mono font-bold text-slate-900 tabular-nums">
                         {o.formatted_date}
                       </td>
@@ -643,7 +830,7 @@ export default function ShsBranchOutboundsPage() {
                       </td>
                       <td className="p-4">
                         <div className="font-semibold text-slate-900">
-                          {o.to_branch} Branch
+                          {formatBranchLabel(o.to_branch)}
                         </div>
                         <div className="text-xs text-slate-500">
                           Recipient: {o.receiver}
@@ -1069,7 +1256,7 @@ export default function ShsBranchOutboundsPage() {
               <div className="flex justify-between">
                 <span className="text-slate-500">Destination Branch</span>
                 <span className="font-semibold text-slate-900">
-                  {selectedForApproval.to_branch} Branch
+                  {formatBranchLabel(selectedForApproval.to_branch)}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -1108,6 +1295,155 @@ export default function ShsBranchOutboundsPage() {
             </div>
           </div>
         )}
+      </ModalWrapper>
+
+      {/* ── MODAL 3: Bulk Catch-Up Admin Approval Modal ───────── */}
+      <ModalWrapper
+        isOpen={Boolean(bulkModalOpen && isAdmin)}
+        onClose={() => {
+          if (!bulkRunning) setBulkModalOpen(false);
+        }}
+        maxWidth="max-w-lg"
+      >
+        <div className="p-6 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Bulk Catch-Up — Approve HQ Outbounds
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Reviews {selectedPendingNos.length} pending HQ shipment(s) since 29/09/2026 before recording them in PSMI /outbound.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBulkModalOpen(false)}
+              disabled={bulkRunning}
+              aria-label="Close modal"
+              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer disabled:opacity-40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {bulkPreviewLoading ? (
+            <div className="py-8 text-center space-y-2 text-sm text-slate-500">
+              <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-600" />
+              <p>Checking deduplication, Main Warehouse stock &amp; PENDING_SERIAL placeholders...</p>
+            </div>
+          ) : bulkPreview && !bulkPreview.ok ? (
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {bulkPreview.error || 'Failed to preview bulk outbounds.'}
+            </div>
+          ) : bulkPreview ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500">Ready to Record</div>
+                  <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                    {bulkPreview.readyCount} shipments
+                  </div>
+                  <div className="text-slate-500 tabular-nums">
+                    {bulkPreview.totalUnits.toLocaleString()} units • {bulkPreview.totalParts.toLocaleString()} acc
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <div className="text-emerald-700">Auto-Deduplicated</div>
+                  <div className="text-lg font-bold text-emerald-900 tabular-nums mt-0.5">
+                    {bulkPreview.alreadyDispatchedCount} skipped
+                  </div>
+                  <div className="text-emerald-700">
+                    Already dispatched in /outbound
+                  </div>
+                </div>
+              </div>
+
+              {bulkPreview.pendingSerialsToConvert > 0 && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900">
+                  <strong>{bulkPreview.pendingSerialsToConvert}</strong> matching{' '}
+                  <code>PENDING_SERIAL</code> placeholder(s) in Main Warehouse will be converted to real serials automatically.
+                </div>
+              )}
+
+              {bulkPreview.partShortages.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-xs text-amber-950">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    Main Warehouse accessory shortfall ({bulkPreview.partShortages.length} SKU
+                    {bulkPreview.partShortages.length === 1 ? '' : 's'})
+                  </div>
+                  <div className="max-h-28 overflow-y-auto space-y-1 font-mono text-[11px] bg-white/80 rounded-lg p-2 border border-amber-200/80">
+                    {bulkPreview.partShortages.map((s) => (
+                      <div key={s.sku} className="flex justify-between gap-2">
+                        <span>{s.sku}</span>
+                        <span>
+                          need {s.requestedQty}, have {s.availableQty} (short {s.shortfall})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 font-medium cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={bulkAutoInboundParts}
+                      disabled={bulkRunning}
+                      onChange={(e) => setBulkAutoInboundParts(e.target.checked)}
+                      className="h-4 w-4 rounded border-amber-400 text-amber-700"
+                    />
+                    Auto-inbound missing accessories into Main Warehouse before dispatching
+                  </label>
+                </div>
+              )}
+
+              {bulkProgress && (
+                <div className="p-3.5 rounded-xl bg-slate-900 text-white space-y-2 text-xs">
+                  <div className="flex justify-between font-semibold tabular-nums">
+                    <span>Recording HQ outbounds...</span>
+                    <span>
+                      {bulkProgress.done} / {bulkProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-700 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400 transition-all duration-300"
+                      style={{
+                        width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-slate-300 tabular-nums">
+                    Synced: {bulkProgress.synced} • Deduplicated: {bulkProgress.alreadyDispatched} • Failed: {bulkProgress.failed}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  disabled={bulkRunning}
+                  className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    bulkRunning ||
+                    (bulkPreview.readyCount === 0 && bulkPreview.alreadyDispatchedCount === 0)
+                  }
+                  onClick={runBulkCatchUpApproval}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition cursor-pointer disabled:opacity-50"
+                >
+                  {bulkRunning && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  {bulkRunning
+                    ? 'Processing...'
+                    : `Approve & Record (${bulkPreview.readyCount + bulkPreview.alreadyDispatchedCount})`}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </ModalWrapper>
     </div>
   );

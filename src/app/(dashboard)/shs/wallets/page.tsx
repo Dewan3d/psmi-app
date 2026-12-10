@@ -28,6 +28,7 @@ import {
   type StaffWalletSummary,
   type StaffWalletDetail,
 } from '@/actions/shs/staff-wallets';
+import { isClosedShsBranch } from '@/lib/shs/branch-aliases';
 import { useUser } from '../../components/user-context';
 
 type RoleFilter = 'ALL' | 'BRANCH_STORE' | 'SCR' | 'TSE' | 'DSA' | 'PROMOTED';
@@ -47,6 +48,7 @@ export default function StaffWalletsPage() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
   const [branchFilter, setBranchFilter] = useState('ALL');
+  const [showExcluded, setShowExcluded] = useState(false);
 
   // Detail modal
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
@@ -96,10 +98,28 @@ export default function StaffWalletsPage() {
     }
   };
 
+  const { visibleWalletsBase, excludedCount, displayTotals } = useMemo(() => {
+    const all = overview?.wallets || [];
+    const excluded = all.filter((w) => !w.isActive || isClosedShsBranch(w.branch));
+    const base = showExcluded
+      ? all
+      : all.filter((w) => w.isActive && !isClosedShsBranch(w.branch));
+    return {
+      visibleWalletsBase: base,
+      excludedCount: excluded.length,
+      displayTotals: {
+        staffCount: base.length,
+        totalSerializedHeld: base.reduce((s, w) => s + w.serializedCount, 0),
+        totalAccessoryUnits: base.reduce((s, w) => s + w.accessoryUnits, 0),
+        promotedCount: base.filter((w) => w.isPromoted).length,
+      },
+    };
+  }, [overview, showExcluded]);
+
   const filteredWallets = useMemo(() => {
     if (!overview) return [];
     const q = search.trim().toLowerCase();
-    return overview.wallets.filter((w) => {
+    return visibleWalletsBase.filter((w) => {
       if (!overview.isScr && branchFilter !== 'ALL' && w.branch !== branchFilter) return false;
       if (roleFilter === 'PROMOTED' && !w.isPromoted) return false;
       if (roleFilter !== 'ALL' && roleFilter !== 'PROMOTED') {
@@ -111,7 +131,7 @@ export default function StaffWalletsPage() {
       }
       return true;
     });
-  }, [overview, search, roleFilter, branchFilter]);
+  }, [overview, visibleWalletsBase, search, roleFilter, branchFilter]);
 
   const eventLabel = (type: string) => {
     switch (type) {
@@ -235,27 +255,29 @@ export default function StaffWalletsPage() {
       {!overview?.migrationNeeded && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-            <p className="text-xs font-medium text-slate-500">Tracked Staff Wallets</p>
+            <p className="text-xs font-medium text-slate-500">
+              {showExcluded ? 'All Staff Wallets' : 'Active Staff Wallets'}
+            </p>
             <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-              {overview?.totals.staffCount ?? 0}
+              {displayTotals.staffCount}
             </p>
           </div>
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
             <p className="text-xs font-medium text-slate-500">Serialized Units Held</p>
             <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-              {overview?.totals.totalSerializedHeld ?? 0}
+              {displayTotals.totalSerializedHeld}
             </p>
           </div>
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
             <p className="text-xs font-medium text-slate-500">Accessory Units Held</p>
             <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-              {overview?.totals.totalAccessoryUnits ?? 0}
+              {displayTotals.totalAccessoryUnits}
             </p>
           </div>
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
             <p className="text-xs font-medium text-slate-500">Promoted Staff Preserved</p>
             <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-              {overview?.totals.promotedCount ?? 0}
+              {displayTotals.promotedCount}
             </p>
           </div>
         </div>
@@ -325,6 +347,21 @@ export default function StaffWalletsPage() {
                 {pill.label}
               </button>
             ))}
+            {excludedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExcluded((v) => !v)}
+                className={`h-9 px-3.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ml-auto ${
+                  showExcluded
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                {showExcluded
+                  ? `Showing Inactive & Closed (${excludedCount})`
+                  : `Include Inactive & Closed (${excludedCount})`}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -378,6 +415,16 @@ export default function StaffWalletsPage() {
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
                         {w.currentRole}
                       </span>
+                      {!w.isActive && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                          Inactive Staff
+                        </span>
+                      )}
+                      {isClosedShsBranch(w.branch) && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
+                          Closed Branch
+                        </span>
+                      )}
                       {w.isPromoted && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 inline-flex items-center gap-0.5">
                           <Award className="w-3 h-3" />

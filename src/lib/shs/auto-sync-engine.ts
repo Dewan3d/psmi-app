@@ -23,14 +23,21 @@ import {
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import {
   buildLiveBranchLedgerSnapshot,
+  fetchAllParallel,
   invalidateShsCloudSnapshots,
   replayLiveShsLedger,
+  resolveGroundZeroCutoffIso,
 } from '@/lib/shs/live-ledger-engine';
 
 const CUTOFF_DATE = '2026-09-29';
 
 function normName(s?: string | null): string {
   return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isCentralWarehouseName(name?: string | null): boolean {
+  const n = normName(name);
+  return n === 'central warehouse' || n.includes('central warehouse');
 }
 
 function isHqName(name?: string | null): boolean {
@@ -566,13 +573,14 @@ async function runShsAutoSyncWithToken(
       })
       .map((r) => {
         const sHq = isHqName(r.sender);
-        const rHq = isHqName(r.receiver);
+        const rIsCentralWh = isCentralWarehouseName(r.receiver);
         const rawFromBranch = sHq ? 'HQ' : staffBranchMap.get(normName(r.sender)) || 'Other';
-        const rawToBranch = rHq ? 'HQ' : staffBranchMap.get(normName(r.receiver)) || 'Other';
+        const rawToBranch = rIsCentralWh ? 'HQ' : staffBranchMap.get(normName(r.receiver)) || 'Other';
         const fromBranch = sHq ? 'HQ' : normalizeShsBranchName(rawFromBranch, r.allotTime);
-        const toBranch = rHq ? 'HQ' : normalizeShsBranchName(rawToBranch, r.allotTime);
+        const toBranch = rIsCentralWh ? 'HQ' : normalizeShsBranchName(rawToBranch, r.allotTime);
 
-        const isPostCutoffHqOutbound = sHq && !rHq && r.allotTime >= CUTOFF_DATE;
+        // Stage ALL post-cutoff HQ -> Branch dispatches (including Lagos HQ recipients) as PENDING for Admin review
+        const isPostCutoffHqOutbound = sHq && !rIsCentralWh && r.allotTime >= CUTOFF_DATE;
         if (isPostCutoffHqOutbound && !existingStatusMap.has(r.allotNo)) {
           summary.transfers.stagedHqOutbounds += 1;
         }
@@ -590,7 +598,7 @@ async function runShsAutoSyncWithToken(
           from_branch: fromBranch,
           to_branch: toBranch,
           is_from_hq: sHq,
-          is_cross_branch: !sHq && !rHq && fromBranch !== toBranch,
+          is_cross_branch: !sHq && !rIsCentralWh && fromBranch !== toBranch,
           psmi_sync_status: syncStatus,
         };
       });
@@ -604,6 +612,53 @@ async function runShsAutoSyncWithToken(
       summary.transfers.upserted = transferRows.length;
     }
 
+    // Resolve Ground Zero cutoff for post-cutoff status-refresh & detail gap scanning
+    const { data: gzCfg } = await admin
+      .from('ground_zero_config')
+      .select('as_of_date, source_filename')
+      .eq('id', 'default')
+      .maybeSingle();
+    const gzCutoffIso = gzCfg ? resolveGroundZeroCutoffIso(gzCfg) : '2026-11-27T22:59:59.000Z';
+
+    // Auto-repair any post-cutoff transfers still stuck with 'Other' or 'Oyo Town' branches
+    const { data: unmappedTransfers } = await admin
+      .from('shs_transfers')
+      .select('allot_no, allot_time, sender, receiver, from_branch, to_branch, is_from_hq')
+      .gt('allot_time', gzCutoffIso)
+      .or('from_branch.eq.Other,to_branch.eq.Other,from_branch.ilike.Oyo Town,to_branch.ilike.Oyo Town')
+      .limit(200);
+
+    for (const ut of unmappedTransfers || []) {
+      const sHq = Boolean(ut.is_from_hq) || isHqName(ut.sender);
+      const rCentral = isCentralWarehouseName(ut.receiver);
+      const newFrom = sHq
+        ? 'HQ'
+        : normalizeShsBranchName(
+            ut.from_branch && ut.from_branch !== 'Other'
+              ? ut.from_branch
+              : staffBranchMap.get(normName(ut.sender)) || 'Other',
+            ut.allot_time
+          );
+      const newTo = rCentral
+        ? 'HQ'
+        : normalizeShsBranchName(
+            ut.to_branch && ut.to_branch !== 'Other'
+              ? ut.to_branch
+              : staffBranchMap.get(normName(ut.receiver)) || 'Other',
+            ut.allot_time
+          );
+      if (newFrom !== ut.from_branch || newTo !== ut.to_branch) {
+        await admin
+          .from('shs_transfers')
+          .update({
+            from_branch: newFrom,
+            to_branch: newTo,
+            is_cross_branch: !sHq && !rCentral && newFrom !== newTo,
+          })
+          .eq('allot_no', ut.allot_no);
+      }
+    }
+
     await updateSyncState(
       admin,
       'transfers',
@@ -612,26 +667,56 @@ async function runShsAutoSyncWithToken(
       summary.transfers.upserted
     );
 
-    // ── 3. Transfer Details Delta Sync (prioritize HQ -> Branch outbounds first) ──
-    // IMPORTANT: Query embedded `shs_transfer_items(count)` directly on `shs_transfers`
-    // (1 row per order, max 250 rows — CANNOT hit PostgREST's 1,000-row line-item cap!)
-    const [{ data: hqRecentForDetail }, { data: recentForDetail }] = await Promise.all([
-      admin
-        .from('shs_transfers')
-        .select('allot_no, allot_status, shs_transfer_items(count)')
-        .eq('is_from_hq', true)
-        .order('allot_time', { ascending: false })
-        .limit(100),
-      admin
-        .from('shs_transfers')
-        .select('allot_no, allot_status, shs_transfer_items(count)')
-        .order('allot_time', { ascending: false })
-        .limit(150),
+    // ── 3. Transfer Details & Open-Status Delta Sync (No LIMIT 150 blind spot!) ──
+    // 3a. Re-check open post-cutoff transfers still in Draft / Outbound Completed
+    const { data: openStatusTransfers } = await admin
+      .from('shs_transfers')
+      .select('allot_no, allot_status')
+      .gt('allot_time', gzCutoffIso)
+      .in('allot_status', ['Draft', 'Outbound Completed'])
+      .order('allot_time', { ascending: false })
+      .limit(25);
+
+    const openRefreshList: string[] = (openStatusTransfers || [])
+      .map((r: any) => String(r.allot_no || '').trim())
+      .filter(Boolean);
+
+    // 3b. Scan ALL post-cutoff + post-29/09 HQ transfers missing shs_transfer_items
+    //     Priority: (1) HQ -> Branch, (2) Cross-branch, (3) Intra-branch (newest first)
+    const [hqPostCutoffForDetail, postGzForDetail] = await Promise.all([
+      fetchAllParallel<any>(
+        (from, to) =>
+          admin
+            .from('shs_transfers')
+            .select('allot_no, allot_status, is_from_hq, is_cross_branch, allot_time, shs_transfer_items(count)')
+            .eq('is_from_hq', true)
+            .gte('allot_time', `${CUTOFF_DATE}T00:00:00Z`)
+            .order('allot_time', { ascending: false })
+            .order('allot_no', { ascending: true })
+            .range(from, to),
+        2,
+        1000
+      ),
+      fetchAllParallel<any>(
+        (from, to) =>
+          admin
+            .from('shs_transfers')
+            .select('allot_no, allot_status, is_from_hq, is_cross_branch, allot_time, shs_transfer_items(count)')
+            .gt('allot_time', gzCutoffIso)
+            .order('allot_time', { ascending: false })
+            .order('allot_no', { ascending: true })
+            .range(from, to),
+        4,
+        1000
+      ),
     ]);
 
+    const hqMissing: string[] = [];
+    const crossMissing: string[] = [];
+    const intraMissing: string[] = [];
     const seenCandidate = new Set<string>();
-    const missingDetails: string[] = [];
-    for (const r of [...(hqRecentForDetail || []), ...(recentForDetail || [])] as any[]) {
+
+    for (const r of [...hqPostCutoffForDetail, ...postGzForDetail]) {
       const aNo = String(r.allot_no || '').trim();
       if (!aNo || seenCandidate.has(aNo)) continue;
       seenCandidate.add(aNo);
@@ -641,13 +726,25 @@ async function runShsAutoSyncWithToken(
 
       const existingCount = Number(r.shs_transfer_items?.[0]?.count || 0);
       if (existingCount === 0) {
-        missingDetails.push(aNo);
-        if (missingDetails.length >= detailLimit) break;
+        if (r.is_from_hq) hqMissing.push(aNo);
+        else if (r.is_cross_branch) crossMissing.push(aNo);
+        else intraMissing.push(aNo);
       }
+    }
+
+    const effectiveDetailLimit = Math.max(detailLimit, 35);
+    const missingDetails: string[] = [];
+    const queuedSet = new Set<string>();
+    for (const aNo of [...hqMissing, ...crossMissing, ...openRefreshList, ...intraMissing]) {
+      if (queuedSet.has(aNo)) continue;
+      queuedSet.add(aNo);
+      missingDetails.push(aNo);
+      if (missingDetails.length >= effectiveDetailLimit) break;
     }
 
     const allNewItemRows: any[] = [];
     const processedDetailAllots: string[] = [];
+    const statusUpdates: Array<{ allot_no: string; allot_status: string }> = [];
 
     for (let i = 0; i < missingDetails.length; i += 5) {
       const chunk = missingDetails.slice(i, i + 5);
@@ -657,6 +754,19 @@ async function runShsAutoSyncWithToken(
 
       for (const detail of results) {
         if (!detail) continue;
+
+        if (detail.allotStatus) {
+          statusUpdates.push({
+            allot_no: detail.allotNo,
+            allot_status: detail.allotStatus,
+          });
+        }
+
+        const stLower = String(detail.allotStatus || '').trim().toLowerCase();
+        // Skip writing item rows for Draft / Rejected orders
+        if (stLower === 'draft' || stLower === 'reject inventory entry' || stLower === 'rejected') {
+          continue;
+        }
 
         // Deduplicate serialized items by SN within the order
         const seenSns = new Set<string>();
@@ -701,6 +811,14 @@ async function runShsAutoSyncWithToken(
       }
     }
 
+    // Apply any status flips discovered (e.g. Draft -> Inbound Completed)
+    for (const su of statusUpdates) {
+      await admin
+        .from('shs_transfers')
+        .update({ allot_status: su.allot_status, scraped_at: new Date().toISOString() })
+        .eq('allot_no', su.allot_no);
+    }
+
     // Idempotent write: clear any pre-existing rows for these orders BEFORE inserting
     if (processedDetailAllots.length > 0 && allNewItemRows.length > 0) {
       const { error: delErr } = await admin
@@ -729,7 +847,7 @@ async function runShsAutoSyncWithToken(
         .in('allot_no', processedDetailAllots);
     }
     if (summary.details.itemsInserted > 0) {
-      await invalidateShsCloudSnapshots(['hq_outbounds_log_v1', 'analytics_aggregates_v1']);
+      await invalidateShsCloudSnapshots();
     }
 
     await updateSyncState(
@@ -883,6 +1001,89 @@ async function runShsAutoSyncWithToken(
           .upsert(asRows.slice(i, i + 200), { onConflict: 'aftersales_order_no' });
       }
       summary.aftersales.upserted = asRows.length;
+    }
+
+    // ── 5b. Re-check Stale Pending Sales & Late Return/Refund Sales ──
+    // Prevents sales that flipped Pending -> Paid or Normal -> Refunded past Page 1 from staying frozen.
+    const [{ data: pendingSalesRows }, { data: recentRefundAs }] = await Promise.all([
+      admin
+        .from('shs_sales')
+        .select('order_no')
+        .gt('order_date', gzCutoffIso)
+        .ilike('order_status', '%pending%')
+        .order('order_date', { ascending: false })
+        .limit(15),
+      admin
+        .from('shs_aftersales_records')
+        .select('sales_order_no')
+        .gt('application_date', gzCutoffIso)
+        .ilike('work_order_type', '%return%')
+        .ilike('audit_status', '%approv%')
+        .limit(25),
+    ]);
+
+    const saleOrderNosToRefresh = new Set<string>();
+    for (const ps of pendingSalesRows || []) {
+      const ord = String(ps.order_no || '').trim();
+      if (ord && !seenSaleNos.has(ord)) saleOrderNosToRefresh.add(ord);
+    }
+
+    const refundLinkedOrders = Array.from(
+      new Set(
+        (recentRefundAs || [])
+          .map((r: any) => String(r.sales_order_no || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (refundLinkedOrders.length > 0) {
+      const { data: linkedSales } = await admin
+        .from('shs_sales')
+        .select('order_no, order_status')
+        .in('order_no', refundLinkedOrders);
+      for (const ls of linkedSales || []) {
+        const st = String(ls.order_status || '').toLowerCase();
+        if (!st.includes('refund') && !st.includes('cancel') && !seenSaleNos.has(ls.order_no)) {
+          saleOrderNosToRefresh.add(ls.order_no);
+        }
+      }
+    }
+
+    const refreshList = Array.from(saleOrderNosToRefresh).slice(0, 20);
+    const refreshedSaleRows: any[] = [];
+    for (let i = 0; i < refreshList.length; i += 5) {
+      const chunk = refreshList.slice(i, i + 5);
+      const results = await Promise.all(
+        chunk.map((orderNo) =>
+          fetchCrmSalesPage(token, { orderNo, pageNo: 1, pageSize: 5 }).catch(() => ({
+            rows: [] as CrmSaleRecord[],
+            total: 0,
+            totalPages: 0,
+          }))
+        )
+      );
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const targetNo = chunk[idx];
+        const match = results[idx].rows.find((r) => r.orderNo === targetNo);
+        if (match) {
+          refreshedSaleRows.push({
+            order_no: match.orderNo,
+            order_date: parseIsoOrNow(match.orderDate),
+            customer_name: match.customerName || null,
+            dsa_name: match.dsaName || 'Direct / Branch Sale',
+            commission_name: match.commissionName || null,
+            branch: normalizeShsBranchName(match.branch, match.orderDate),
+            sn: match.sn || null,
+            product_name: match.productName || null,
+            product_detail: match.productDetail || null,
+            order_status: match.orderStatus || null,
+            amount_paid: match.amountPaid || 0,
+          });
+        }
+      }
+    }
+    if (refreshedSaleRows.length > 0) {
+      await admin.from('shs_sales').upsert(refreshedSaleRows, { onConflict: 'order_no' });
+      summary.sales.upserted += refreshedSaleRows.length;
     }
 
     await updateSyncState(
