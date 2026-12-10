@@ -15,6 +15,7 @@ import { requireAccess } from '@/lib/auth/require-access';
 import { createOutboundTransaction, getFifoSerialsForQuantity } from '@/actions/outbound';
 import { createInboundByQuantity } from '@/actions/inbound';
 import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
+import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
 import { invalidateShsCloudSnapshots } from '@/lib/shs/live-ledger-engine';
 import { revalidatePath } from 'next/cache';
 import fs from 'fs';
@@ -510,6 +511,23 @@ async function processSingleHqAllotmentToPsmi(params: {
     };
   }
 
+  // Enforce New SHS / AC180 / Accessories eligibility rule (exclude legacy-only P-100/P-200/E-60 transfers)
+  const allOrderSkus = [
+    ...uniqueSerialized.map((i) => i.sku),
+    ...Array.from(partsBySku.keys()),
+  ];
+  if (!isEligibleHqOutboundTransfer(allOrderSkus)) {
+    await admin
+      .from('shs_transfers')
+      .update({ psmi_sync_status: 'SKIPPED' })
+      .eq('allot_no', allotNo);
+    return {
+      success: true,
+      status: 'SKIPPED',
+      message: `Allotment #${allotNo} contains only legacy SHS units (excluded from PSMI Outbound) — marked SKIPPED.`,
+    };
+  }
+
   // Deduplication check 2: Were these serials already dispatched manually via TB Outbound?
   const alreadyDispatchedSnSet = new Set<string>();
   if (serials.length > 0) {
@@ -806,7 +824,7 @@ async function processSingleHqAllotmentToPsmi(params: {
     .eq('allot_no', allotNo);
 
   if (!skipRevalidate) {
-    await invalidateShsCloudSnapshots(['hq_outbounds_log_v2']);
+    await invalidateShsCloudSnapshots(['hq_outbounds_log_v3']);
     revalidatePath('/shs');
     revalidatePath('/shs/outbounds');
     revalidatePath('/outbound');
@@ -981,6 +999,18 @@ export async function previewBulkOutboundsAction(
       continue;
     }
 
+    const allPreviewSkus = [
+      ...serItems.map((i) => i.sku),
+      ...partItems.map((i) => i.sku),
+    ];
+    if (!isEligibleHqOutboundTransfer(allPreviewSkus)) {
+      unresolvableAllots.push({
+        allotNo,
+        reason: 'Legacy-only SHS transfer (excluded from PSMI Outbound)',
+      });
+      continue;
+    }
+
     const remainingSer = serItems.filter(
       (i) => !dispatchedSnSet.has(String(i.serial_number).trim().toUpperCase())
     );
@@ -1124,7 +1154,7 @@ export async function bulkApproveOutboundsAction(input: {
   }
 
   if (input.isFinalWave !== false) {
-    await invalidateShsCloudSnapshots(['hq_outbounds_log_v2']);
+    await invalidateShsCloudSnapshots(['hq_outbounds_log_v3']);
     revalidatePath('/shs');
     revalidatePath('/shs/outbounds');
     revalidatePath('/outbound');

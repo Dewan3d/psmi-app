@@ -23,6 +23,7 @@ import {
 } from '@/lib/shs/crm-client';
 import { syncLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
+import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
 import {
   buildLiveBranchLedgerSnapshot,
   fetchAllParallel,
@@ -648,19 +649,19 @@ async function runShsAutoSyncWithToken(
       const newFrom = sHq
         ? 'HQ'
         : normalizeShsBranchName(
-            ut.from_branch && ut.from_branch !== 'Other'
-              ? ut.from_branch
-              : staffBranchMap.get(normName(ut.sender)) || 'Other',
-            ut.allot_time
-          );
+          ut.from_branch && ut.from_branch !== 'Other'
+            ? ut.from_branch
+            : staffBranchMap.get(normName(ut.sender)) || 'Other',
+          ut.allot_time
+        );
       const newTo = rCentral
         ? 'HQ'
         : normalizeShsBranchName(
-            ut.to_branch && ut.to_branch !== 'Other'
-              ? ut.to_branch
-              : staffBranchMap.get(normName(ut.receiver)) || 'Other',
-            ut.allot_time
-          );
+          ut.to_branch && ut.to_branch !== 'Other'
+            ? ut.to_branch
+            : staffBranchMap.get(normName(ut.receiver)) || 'Other',
+          ut.allot_time
+        );
       if (newFrom !== ut.from_branch || newTo !== ut.to_branch) {
         await admin
           .from('shs_transfers')
@@ -859,6 +860,26 @@ async function runShsAutoSyncWithToken(
         .from('shs_transfers')
         .update({ scraped_at: new Date().toISOString() })
         .in('allot_no', processedDetailAllots);
+
+      // Auto-skip legacy-only HQ transfers (e.g. single P-100/P-200/E-60 with zero New SHS, AC180, or accessories)
+      const skusByProcessedAllot = new Map<string, string[]>();
+      for (const row of allNewItemRows) {
+        const arr = skusByProcessedAllot.get(row.allot_no) || [];
+        arr.push(row.sku);
+        skusByProcessedAllot.set(row.allot_no, arr);
+      }
+      const legacyOnlyAllots = processedDetailAllots.filter((aNo) => {
+        const skus = skusByProcessedAllot.get(aNo) || [];
+        return skus.length > 0 && !isEligibleHqOutboundTransfer(skus);
+      });
+      if (legacyOnlyAllots.length > 0) {
+        await admin
+          .from('shs_transfers')
+          .update({ psmi_sync_status: 'SKIPPED' })
+          .in('allot_no', legacyOnlyAllots)
+          .eq('is_from_hq', true)
+          .eq('psmi_sync_status', 'PENDING');
+      }
     }
     if (summary.details.itemsInserted > 0) {
       await invalidateShsCloudSnapshots();
@@ -1137,7 +1158,7 @@ async function runShsAutoSyncWithToken(
       const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: !custodyUpdated });
       if (custodyUpdated || ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0) {
         await invalidateShsCloudSnapshots();
-        await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => {});
+        await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => { });
       }
       summary.ledger = {
         asOfIso: ledgerRes.asOfIso,

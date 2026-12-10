@@ -309,44 +309,44 @@ async function computeLiveSerialsSnapshot(admin: ReturnType<typeof createAdminCl
       .range(from, to)
   );
   for (const it of allSerializedItems) {
-      const sn = String(it.serial_number || '').trim().toUpperCase();
-      if (!sn) continue;
-      const st = String(it.status || '').trim();
-      if (st === 'Reject Inventory Entry' || st === 'Draft') continue;
-      const tr = transferMap.get(it.allot_no);
-      if (!tr) continue;
+    const sn = String(it.serial_number || '').trim().toUpperCase();
+    if (!sn) continue;
+    const st = String(it.status || '').trim();
+    if (st === 'Reject Inventory Entry' || st === 'Draft') continue;
+    const tr = transferMap.get(it.allot_no);
+    if (!tr) continue;
 
-      const prev = latestCustody.get(sn);
-      if (prev && prev.allotTime > tr.allotTime) continue;
+    const prev = latestCustody.get(sn);
+    if (prev && prev.allotTime > tr.allotTime) continue;
 
-      const sku = canonicalizeSku(it.sku);
-      const rNorm = normName(tr.receiver);
-      const staff = staffInfo.get(rNorm);
-      const brCheck = canonicalizeGroundZeroBranch(
-        staff && !staff.isUnclaimed ? staff.branch : tr.toBranch,
-        tr.allotTime
-      );
-      const isHqReturn =
-        rNorm.includes('central warehouse') ||
-        rNorm === 'hq' ||
-        rNorm.includes('main warehouse');
+    const sku = canonicalizeSku(it.sku);
+    const rNorm = normName(tr.receiver);
+    const staff = staffInfo.get(rNorm);
+    const brCheck = canonicalizeGroundZeroBranch(
+      staff && !staff.isUnclaimed ? staff.branch : tr.toBranch,
+      tr.allotTime
+    );
+    const isHqReturn =
+      rNorm.includes('central warehouse') ||
+      rNorm === 'hq' ||
+      rNorm.includes('main warehouse');
 
-      if (isHqReturn) {
-        // Returned to HQ -> not at any branch
-        latestCustody.delete(sn);
-        continue;
-      }
+    if (isHqReturn) {
+      // Returned to HQ -> not at any branch
+      latestCustody.delete(sn);
+      continue;
+    }
 
-      latestCustody.set(sn, {
-        sn,
-        sku,
-        allotTime: tr.allotTime,
-        holder: tr.receiver || 'Unknown',
-        branch: brCheck.branch,
-        isUnclaimed: brCheck.isUnclaimed,
-        role: staff?.role || 'DSA',
-        source: `CRM:${it.allot_no}`,
-      });
+    latestCustody.set(sn, {
+      sn,
+      sku,
+      allotTime: tr.allotTime,
+      holder: tr.receiver || 'Unknown',
+      branch: brCheck.branch,
+      isUnclaimed: brCheck.isUnclaimed,
+      role: staff?.role || 'DSA',
+      source: `CRM:${it.allot_no}`,
+    });
   }
 
   // 4. Also merge PSMI inventory_units currently IN_BRANCH (deduplicated by SN)
@@ -521,11 +521,11 @@ export async function getGroundZeroOverviewAction(): Promise<GroundZeroOverview>
   const scrBranch = await getScrAssignedBranch();
   const scopedRows = scrBranch
     ? rows.filter((r) => {
-        if (!scrBranch.locationName) return false;
-        const scrCanon = canonicalizeGroundZeroBranch(scrBranch.locationName).branch.toLowerCase();
-        const rowCanon = canonicalizeGroundZeroBranch(r.branch).branch.toLowerCase();
-        return rowCanon === scrCanon;
-      })
+      if (!scrBranch.locationName) return false;
+      const scrCanon = canonicalizeGroundZeroBranch(scrBranch.locationName).branch.toLowerCase();
+      const rowCanon = canonicalizeGroundZeroBranch(r.branch).branch.toLowerCase();
+      return rowCanon === scrCanon;
+    })
     : rows;
 
   const branches = new Set(scopedRows.map((r) => r.branch)).size;
@@ -823,16 +823,16 @@ export async function runVerifyModeScanAction(input: {
   const [uncRes, salesRes] = await Promise.all([
     uniqueScanned.length > 0
       ? admin
-          .from('ground_zero_unclaimed')
-          .select('serial_number')
-          .in('serial_number', uniqueScanned)
+        .from('ground_zero_unclaimed')
+        .select('serial_number')
+        .in('serial_number', uniqueScanned)
       : Promise.resolve({ data: [] as any[] }),
     uniqueScanned.length > 0
       ? admin
-          .from('shs_sales')
-          .select('sn, order_no, order_date, amount_paid, order_status')
-          .in('sn', uniqueScanned)
-          .order('order_date', { ascending: false })
+        .from('shs_sales')
+        .select('sn, order_no, order_date, amount_paid, order_status')
+        .in('sn', uniqueScanned)
+        .order('order_date', { ascending: false })
       : Promise.resolve({ data: [] as any[] }),
   ]);
 

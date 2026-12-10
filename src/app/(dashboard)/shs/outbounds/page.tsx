@@ -743,7 +743,7 @@ export default function ShsBranchOutboundsPage() {
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                All HQ dispatches (including Lagos HQ) stage here as Pending for Admin review before recording in PSMI Outbound.
+                HQ dispatches containing New SHS (P80, P150, P260, P510, ASTAR), AC180, or accessories (including Lagos HQ) stage here as Pending for Admin review. Legacy-only transfers are excluded.
               </p>
             </div>
           </div>

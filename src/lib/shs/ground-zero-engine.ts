@@ -79,6 +79,40 @@ export function isNonPaygoPowerStationSku(rawSku: string | null | undefined): bo
   );
 }
 
+/**
+ * Returns true if a SKU belongs to an eligible HQ -> Branch outbound item
+ * for PSMI `/outbound` processing:
+ *  - All variants of New SHS: P80, P150, P260, P510, ASTAR (ASTAR1)
+ *  - Installment Power Station: AC180
+ *  - All accessories (solar panels, fans, TVs, freezers, radios, etc.)
+ * Excludes legacy-only SHS units (P-100, P-200, P-350, E-60, E-40, AC200MAX, etc.).
+ */
+export function isEligibleHqOutboundSku(rawSku: string | null | undefined): boolean {
+  const s = canonicalizeSku(rawSku);
+  if (!s) return false;
+  if (isAccessorySku(s)) return true;
+  return (
+    s.includes('P80') ||
+    s.includes('P150') ||
+    s.includes('P260') ||
+    s.includes('P510') ||
+    s.includes('ASTAR') ||
+    s.includes('AC180')
+  );
+}
+
+/**
+ * Returns true if an HQ transfer contains AT LEAST ONE eligible SKU
+ * (so mixed orders like P80 + E-60 or accessories-only orders pass through,
+ * while legacy-only orders like a single P-200 / P-100 / E-60 are filtered out).
+ */
+export function isEligibleHqOutboundTransfer(skus: Iterable<string | null | undefined>): boolean {
+  for (const raw of skus) {
+    if (isEligibleHqOutboundSku(raw)) return true;
+  }
+  return false;
+}
+
 export function canonicalizeGroundZeroBranch(
   rawBranch: string | null | undefined,
   dateStr?: string | null

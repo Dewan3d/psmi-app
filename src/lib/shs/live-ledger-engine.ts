@@ -18,6 +18,7 @@ import {
   canonicalizeGroundZeroBranch,
   canonicalizeSku,
   isAccessorySku,
+  isEligibleHqOutboundTransfer,
 } from '@/lib/shs/ground-zero-engine';
 import { isClosedShsBranch, normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import { readLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
@@ -1440,7 +1441,7 @@ export const SHS_LEDGER_CACHE_TAG = 'shs-live-ledger';
 
 const CLOUD_SNAPSHOT_KEYS = {
   LIVE_BRANCH_SNAPSHOT: 'live_branch_snapshot_v2',
-  HQ_OUTBOUNDS_LOG: 'hq_outbounds_log_v2',
+  HQ_OUTBOUNDS_LOG: 'hq_outbounds_log_v3',
   ANALYTICS_AGGREGATES: 'analytics_aggregates_v2',
   SALES_DAILY_ROLLUP: 'sales_analytics_rollup_v1',
 } as const;
@@ -1543,11 +1544,11 @@ export async function buildLiveBranchLedgerSnapshot(opts?: {
   }
   const runner = opts?.forceFresh
     ? computeLiveBranchLedgerSnapshotInternal().then(async (fresh) => {
-        if (fresh.hasLiveData) {
-          await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.LIVE_BRANCH_SNAPSHOT, fresh);
-        }
-        return fresh;
-      })
+      if (fresh.hasLiveData) {
+        await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.LIVE_BRANCH_SNAPSHOT, fresh);
+      }
+      return fresh;
+    })
     : getCachedLiveSnapshotData().catch(() => loadOrComputeLiveBranchSnapshot());
 
   const promise = runner
@@ -2207,8 +2208,8 @@ export async function buildLiveStockAuditSheet(params: {
     isAllBranches
       ? fetchBranchWalletMovementsInternal('ALL')
       : getCachedSingleBranchMovements(targetCanon).catch(() =>
-          fetchBranchWalletMovementsInternal(targetCanon)
-        ),
+        fetchBranchWalletMovementsInternal(targetCanon)
+      ),
     getCachedAuditRefMaps().catch(() => fetchAuditRefMapsInternal()),
   ]);
 
@@ -2771,13 +2772,18 @@ async function computeHqOutboundsLogInternal(): Promise<{
     }
 
     const itemStats = itemsByAllot.get(allotNo);
+    // Filter out legacy-only HQ dispatches (e.g. single P-100 / P-200 / E-60 with zero New SHS, AC180, or accessories)
+    if (itemStats && itemStats.skuCounts.size > 0 && !isEligibleHqOutboundTransfer(itemStats.skuCounts.keys())) {
+      continue;
+    }
+
     const unitsCount = itemStats?.units || 0;
     const partsCount = itemStats?.parts || 0;
     const skuSummary = itemStats
       ? Array.from(itemStats.skuCounts.entries())
-          .slice(0, 3)
-          .map(([sku, q]) => `${sku} (×${q})`)
-          .join(', ')
+        .slice(0, 3)
+        .map(([sku, q]) => `${sku} (×${q})`)
+        .join(', ')
       : '';
 
     const isPostCutoff = allotTime >= '2026-09-29';
