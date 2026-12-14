@@ -62,10 +62,24 @@ export async function updateSession(request: NextRequest) {
     request.nextUrl.pathname.startsWith('/reset-password') ||
     request.nextUrl.pathname.startsWith('/set-password');
 
+  const isApiRoute = request.nextUrl.pathname.startsWith('/api/');
+
   if (!isAuthenticated && !isAuthPage) {
+    if (isApiRoute) {
+      return NextResponse.json(
+        { error: 'Unauthorized: please sign in.' },
+        { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
+      );
+    }
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     return NextResponse.redirect(url);
+  }
+
+  // Authenticated JSON API endpoints enforce fine-grained RBAC via requireAccess()
+  // internally and return JSON 401/403 (never HTML page redirects).
+  if (isAuthenticated && isApiRoute) {
+    return supabaseResponse;
   }
 
   // If user is on an auth page but already authenticated, verify approval before redirecting

@@ -8,7 +8,7 @@
 
 'use client';
 
-import { useState, useEffect, useTransition, Suspense } from 'react';
+import { useState, useEffect, useTransition, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
   TrendingUp,
@@ -56,6 +56,8 @@ import {
 import { formatNaira, formatNairaCompact } from '@/lib/utils/currency';
 import { SaleRecord } from '@/lib/types/database';
 import { useUser } from '../components/user-context';
+import { LoadErrorBanner } from '../components/load-error-banner';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 import { ModalWrapper } from '../components/modal-wrapper';
 import SalesTrendChart from './components/sales-trend-chart';
 
@@ -68,7 +70,7 @@ const routeBadge: Record<string, { label: string; color: string; icon: React.Rea
 // ── Precise Date Range & Preset Definitions ───────────────────
 export type FilterScope = 'this_week' | 'this_month' | 'custom_date' | 'today' | '7d' | '30d' | 'all';
 
-export function getScopeDateRange(
+function getScopeDateRange(
   scope: FilterScope,
   customFrom?: string,
   customTo?: string
@@ -1429,7 +1431,9 @@ function SalesPageInner() {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'xlsx' | null>(null);
+  const didMountSearchRef = useRef(false);
   const ITEMS_PER_PAGE = 20;
   const currentScopeConfig = getScopeDateRange(filterScope, customFromDate, customToDate);
 
@@ -1454,7 +1458,7 @@ function SalesPageInner() {
     }
   }
 
-  async function fetchData() {
+  async function fetchData(opts?: { bypassCache?: boolean }) {
     // If user selected custom_date filter, do NOT trigger loading or queries until BOTH customFromDate and customToDate are filled!
     if (filterScope === 'custom_date' && (!customFromDate || !customToDate)) {
       setLoading(false);
@@ -1473,37 +1477,60 @@ function SalesPageInner() {
       return;
     }
 
-    setLoading(true);
-    setChartLoading(true);
-
     const range = getScopeDateRange(filterScope, customFromDate, customToDate);
     const route = routeFilter !== 'all' ? routeFilter : undefined;
+    const qs = new URLSearchParams({
+      limit: String(ITEMS_PER_PAGE),
+      offset: String((currentPage - 1) * ITEMS_PER_PAGE),
+      filter_mode: range.filter_mode,
+    });
+    if (range.from) qs.set('from_date', range.from);
+    if (range.to) qs.set('to_date', range.to);
+    if (route) qs.set('route', route);
+    if (searchQuery) qs.set('search', searchQuery);
+    const url = `/api/read/sales?${qs.toString()}`;
+
+    const applyResult = (result: any) => {
+      if (result.error) setLoadError(result.error);
+      else setLoadError(null);
+      setSales(result.sales || []);
+      setTotalCount(result.total || 0);
+      setStats(result.stats || null);
+      setChartData(result.chart?.data || []);
+      setChartMeta({
+        period_total: result.chart?.period_total || 0,
+        period_units: result.chart?.period_units || 0,
+        period_txns: result.chart?.period_txns || 0,
+        average_per_bucket: result.chart?.average_per_bucket || 0,
+        peak_bucket: result.chart?.peak_bucket || null,
+      });
+    };
+
+    if (!opts?.bypassCache) {
+      const cached = getCachedRead<any>(url);
+      if (cached) {
+        applyResult(cached);
+        setLoading(false);
+        setChartLoading(false);
+        fetchReadJson<any>(url, { bypassCache: true })
+          .then((fresh) => {
+            if (fresh && !fresh.error) applyResult(fresh);
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
+    setLoading(true);
+    setChartLoading(true);
+    setLoadError(null);
 
     try {
-      const result = await fetchSalesPageData({
-        from_date: range.from,
-        to_date: range.to,
-        route,
-        search: searchQuery || undefined,
-        limit: ITEMS_PER_PAGE,
-        offset: (currentPage - 1) * ITEMS_PER_PAGE,
-        filter_mode: range.filter_mode,
-      });
-
-      setSales(result.sales);
-      setTotalCount(result.total);
-      setStats(result.stats);
-
-      setChartData(result.chart.data);
-      setChartMeta({
-        period_total: result.chart.period_total,
-        period_units: result.chart.period_units,
-        period_txns: result.chart.period_txns,
-        average_per_bucket: result.chart.average_per_bucket,
-        peak_bucket: result.chart.peak_bucket,
-      });
-    } catch (err) {
+      const result = await fetchReadJson<any>(url, { bypassCache: opts?.bypassCache });
+      applyResult(result);
+    } catch (err: any) {
       console.error('Failed to fetch sales data:', err);
+      setLoadError(err?.message || 'Unable to load sales data right now.');
     } finally {
       setLoading(false);
       setChartLoading(false);
@@ -1532,6 +1559,11 @@ function SalesPageInner() {
   }, [filterScope, customFromDate, customToDate, routeFilter, currentPage]);
 
   useEffect(() => {
+    // Skip duplicate fetch on initial mount (handled by the filterScope/currentPage effect above)
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
     const timeout = setTimeout(() => {
       setCurrentPage(1);
       if (filterScope === 'custom_date' && (!customFromDate || !customToDate)) {
@@ -1617,6 +1649,14 @@ function SalesPageInner() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {loadError && (
+        <LoadErrorBanner
+          title="Could not load sales records"
+          message={loadError}
+          autoRetryOnce={false}
+          onRetry={() => fetchData({ bypassCache: true })}
+        />
+      )}
       {/* ── Page Header ──────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>

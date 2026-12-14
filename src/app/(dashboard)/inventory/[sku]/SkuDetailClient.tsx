@@ -33,6 +33,8 @@ import { Product, UnitStatus } from '@/lib/types/database';
 import { updateProduct } from '@/actions/products';
 import type { SoldUnitSaleLink } from '@/actions/inventory';
 import { useUser } from '@/app/(dashboard)/components/user-context';
+import { LoadErrorBanner } from '@/app/(dashboard)/components/load-error-banner';
+import { fetchReadJson } from '@/lib/utils/client-read-cache';
 
 type UnitItem = {
   serial_number: string;
@@ -162,19 +164,51 @@ const statusConfig: Record<
 export default function SkuDetailClient({
   initialProduct,
   initialUnits,
+  initialTotalMatching,
+  initialStatusBreakdown,
   initialSoldSalesMap = {},
   initialSearchSn = '',
+  initialError = null,
 }: {
   initialProduct: Product;
   initialUnits: UnitItem[];
+  initialTotalMatching?: number;
+  initialStatusBreakdown?: Record<UnitStatus, number>;
   initialSoldSalesMap?: Record<string, SoldUnitSaleLink>;
   initialSearchSn?: string;
+  initialError?: string | null;
 }) {
   const router = useRouter();
   const { isViewer } = useUser();
   const [product, setProduct] = useState<Product>(initialProduct);
-  const [units] = useState<UnitItem[]>(initialUnits);
+  const [units, setUnits] = useState<UnitItem[]>(initialUnits);
+  const [totalMatching, setTotalMatching] = useState<number>(
+    initialTotalMatching ?? initialUnits.length
+  );
+  const [statusBreakdown, setStatusBreakdown] = useState<Record<UnitStatus, number>>(() => {
+    if (initialStatusBreakdown) return initialStatusBreakdown;
+    const b: Record<UnitStatus, number> = {
+      IN_WAREHOUSE: 0,
+      RESERVED: 0,
+      IN_TRANSIT: 0,
+      IN_BRANCH: 0,
+      SOLD: 0,
+      DAMAGED_REPAIR: 0,
+      PENDING_SERIAL: 0,
+      REPOSSESSED: 0,
+    };
+    for (const u of initialUnits) {
+      b[u.status as UnitStatus]++;
+    }
+    return b;
+  });
+  const [soldSalesMap, setSoldSalesMap] = useState<Record<string, SoldUnitSaleLink>>(
+    initialSoldSalesMap
+  );
+  const [tableLoading, setTableLoading] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(initialError);
   const tableSectionRef = useRef<HTMLDivElement>(null);
+  const isFirstFetchRef = useRef(true);
 
   // Edit Modal state
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -195,6 +229,7 @@ export default function SkuDetailClient({
 
   // Serial Numbers Table Filter & Pagination
   const [searchQuery, setSearchQuery] = useState(initialSearchSn);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearchSn);
   const [statusFilter, setStatusFilter] = useState<string>(() => {
     if (initialMatchedUnit?.status === 'SOLD') return 'SOLD';
     if (initialSearchSn) return 'ALL';
@@ -204,6 +239,57 @@ export default function SkuDetailClient({
 
   // Image load error fallback state
   const [imageLoadError, setImageLoadError] = useState(false);
+
+  // Debounce serial search input before querying server
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Fetch current page from server whenever filter, search, or page changes
+  const loadPage = async (opts?: { bypassCache?: boolean }) => {
+    setTableLoading(true);
+    setTableError(null);
+    try {
+      const qs = new URLSearchParams({
+        status: statusFilter,
+        search: debouncedSearch,
+        page: String(currentPage),
+        pageSize: String(ITEMS_PER_PAGE),
+      });
+      const res = await fetchReadJson<{
+        units: UnitItem[];
+        totalMatching: number;
+        statusBreakdown: Record<UnitStatus, number>;
+        soldSalesMap: Record<string, SoldUnitSaleLink>;
+        error: string | null;
+      }>(`/api/read/inventory/${encodeURIComponent(product.sku)}?${qs.toString()}`, {
+        bypassCache: opts?.bypassCache,
+      });
+      if (res.error) {
+        setTableError(res.error);
+      } else {
+        setUnits(res.units || []);
+        setTotalMatching(res.totalMatching ?? 0);
+        if (res.statusBreakdown) setStatusBreakdown(res.statusBreakdown);
+        setSoldSalesMap(res.soldSalesMap || {});
+      }
+    } catch (err: any) {
+      setTableError(err?.message || 'Unable to load serial numbers.');
+    } finally {
+      setTableLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isFirstFetchRef.current) {
+      isFirstFetchRef.current = false;
+      return;
+    }
+    loadPage();
+  }, [product.sku, statusFilter, debouncedSearch, currentPage]);
 
   // Scroll to the serials table when deep-linked from Global Search (?sn=...)
   useEffect(() => {
@@ -248,48 +334,14 @@ export default function SkuDetailClient({
     });
   };
 
-  // Filter units (when searching directly under Active Stock, also include SOLD matches so searches never miss)
-  const cleanSearch = searchQuery.trim().toLowerCase();
-  const filteredUnits = units.filter((u) => {
-    const saleInfo = initialSoldSalesMap[u.serial_number];
-    const matchesSearch =
-      !cleanSearch ||
-      u.serial_number.toLowerCase().includes(cleanSearch) ||
-      (saleInfo?.customerName || '').toLowerCase().includes(cleanSearch) ||
-      (saleInfo?.referenceNo || '').toLowerCase().includes(cleanSearch);
-    const matchesStatus =
-      statusFilter === 'ALL'
-        ? true
-        : statusFilter === 'ACTIVE'
-          ? cleanSearch
-            ? true
-            : u.status !== 'SOLD'
-          : u.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
-
-  // Pagination calculations
-  const totalPages = Math.ceil(filteredUnits.length / ITEMS_PER_PAGE) || 1;
+  // Server-paginated totals & slice metadata
+  const totalUnitsAll = Object.values(statusBreakdown).reduce((sum, n) => sum + (n || 0), 0);
+  const totalPages = Math.ceil(totalMatching / ITEMS_PER_PAGE) || 1;
   const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-  const paginatedUnits = filteredUnits.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-
-  // Status breakdown
-  const statusBreakdown: Record<UnitStatus, number> = {
-    IN_WAREHOUSE: 0,
-    RESERVED: 0,
-    IN_TRANSIT: 0,
-    IN_BRANCH: 0,
-    SOLD: 0,
-    DAMAGED_REPAIR: 0,
-    PENDING_SERIAL: 0,
-    REPOSSESSED: 0,
-  };
-  for (const u of units) {
-    statusBreakdown[u.status as UnitStatus]++;
-  }
+  const paginatedUnits = units;
 
   // Active on-hand stock excludes SOLD units so Total in Stock and Low Stock Threshold stay accurate
-  const totalStock = units.length - statusBreakdown.SOLD;
+  const totalStock = totalUnitsAll - statusBreakdown.SOLD;
   const soldCount = statusBreakdown.SOLD;
   const barcodeValue = product.barcode || product.sku;
 
@@ -555,8 +607,9 @@ export default function SkuDetailClient({
         {/* Table Header Controls */}
         <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-800">
-              Serial Numbers Inventory ({filteredUnits.length})
+            <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
+              <span>Serial Numbers Inventory ({totalMatching.toLocaleString()})</span>
+              {tableLoading && <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin" />}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Every individual physical unit tracked for this SKU
@@ -604,7 +657,7 @@ export default function SkuDetailClient({
                 className="pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
               >
                 <option value="ACTIVE">Active Stock ({totalStock})</option>
-                <option value="ALL">All Units ({units.length})</option>
+                <option value="ALL">All Units ({totalUnitsAll})</option>
                 <option value="IN_WAREHOUSE">In Warehouse ({statusBreakdown.IN_WAREHOUSE})</option>
                 <option value="RESERVED">Reserved ({statusBreakdown.RESERVED})</option>
                 <option value="IN_BRANCH">In Branch ({statusBreakdown.IN_BRANCH})</option>
@@ -616,6 +669,17 @@ export default function SkuDetailClient({
             </div>
           </div>
         </div>
+
+        {tableError && (
+          <div className="p-4 border-b border-slate-100">
+            <LoadErrorBanner
+              title="Could not load serial numbers"
+              message={tableError}
+              autoRetryOnce={false}
+              onRetry={() => loadPage({ bypassCache: true })}
+            />
+          </div>
+        )}
 
         {/* Data Table */}
         <div className="overflow-x-auto">
@@ -636,7 +700,7 @@ export default function SkuDetailClient({
                   const cfg = statusConfig[unit.status as UnitStatus] || statusConfig.IN_WAREHOUSE;
                   const globalIndex = startIndex + index + 1;
                   const isSold = unit.status === 'SOLD';
-                  const saleInfo = isSold ? initialSoldSalesMap[unit.serial_number] : undefined;
+                  const saleInfo = isSold ? soldSalesMap[unit.serial_number] : undefined;
                   const isHighlighted =
                     Boolean(initialSearchSn) &&
                     unit.serial_number.toLowerCase() === initialSearchSn.toLowerCase();
@@ -741,14 +805,14 @@ export default function SkuDetailClient({
         </div>
 
         {/* Pagination Footer */}
-        {filteredUnits.length > 0 && (
+        {totalMatching > 0 && (
           <div className="p-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
             <div className="tabular-nums">
               Showing <span className="font-semibold text-slate-900">{startIndex + 1}</span> to{' '}
               <span className="font-semibold text-slate-900">
-                {Math.min(startIndex + ITEMS_PER_PAGE, filteredUnits.length)}
+                {Math.min(startIndex + ITEMS_PER_PAGE, totalMatching)}
               </span>{' '}
-              of <span className="font-semibold text-slate-900">{filteredUnits.length}</span> serials
+              of <span className="font-semibold text-slate-900">{totalMatching.toLocaleString()}</span> serials
             </div>
 
             <div className="flex items-center gap-1">

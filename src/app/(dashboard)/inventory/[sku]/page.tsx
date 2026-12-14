@@ -4,7 +4,7 @@
 
 import { notFound } from 'next/navigation';
 import { getProduct } from '@/actions/products';
-import { getUnitsBySku, getSoldUnitSalesMap } from '@/actions/inventory';
+import { getSkuDetailPageData } from '@/actions/inventory';
 import SkuDetailClient from './SkuDetailClient';
 
 export default async function InventoryDetailPage({
@@ -18,30 +18,30 @@ export default async function InventoryDetailPage({
   const decodedSku = decodeURIComponent(sku);
   const initialSearchSn = typeof sp?.sn === 'string' ? sp.sn.trim() : '';
 
-  // Fetch product and all inventory units (including SOLD) in parallel
-  const [productResult, unitsResult] = await Promise.all([
+  // Fetch product + ONLY page 1 (10 units) + SQL-aggregated status counts in parallel
+  const [productResult, pageResult] = await Promise.all([
     getProduct(decodedSku),
-    getUnitsBySku(decodedSku, { includeSold: true }),
+    getSkuDetailPageData(decodedSku, {
+      statusFilter: initialSearchSn ? 'ALL' : 'ACTIVE',
+      search: initialSearchSn,
+      page: 1,
+      pageSize: 10,
+    }),
   ]);
 
   if (productResult.error || !productResult.data) {
     notFound();
   }
 
-  const product = productResult.data;
-  const units = unitsResult.data || [];
-
-  const soldSerials = units
-    .filter((u) => u.status === 'SOLD' && u.serial_number)
-    .map((u) => u.serial_number);
-  const soldSalesMap = soldSerials.length > 0 ? await getSoldUnitSalesMap(soldSerials) : {};
-
   return (
     <SkuDetailClient
-      initialProduct={product}
-      initialUnits={units as any}
-      initialSoldSalesMap={soldSalesMap}
+      initialProduct={productResult.data}
+      initialUnits={pageResult.units as any}
+      initialTotalMatching={pageResult.totalMatching}
+      initialStatusBreakdown={pageResult.statusBreakdown}
+      initialSoldSalesMap={pageResult.soldSalesMap}
       initialSearchSn={initialSearchSn}
+      initialError={pageResult.error}
     />
   );
 }

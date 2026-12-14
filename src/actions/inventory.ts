@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
 import { InventoryUnit, StockSummary, UnitStatus, ProductCategory } from '@/lib/types/database';
 
@@ -125,6 +126,138 @@ export interface SoldUnitSaleLink {
   channel: 'HQ' | 'SHS' | 'OUTBOUND';
 }
 
+export interface SkuDetailPageData {
+  units: InventoryUnit[];
+  totalMatching: number;
+  statusBreakdown: Record<UnitStatus, number>;
+  soldSalesMap: Record<string, SoldUnitSaleLink>;
+  error: string | null;
+}
+
+export async function getSkuDetailPageData(
+  sku: string,
+  opts?: {
+    statusFilter?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }
+): Promise<SkuDetailPageData> {
+  const emptyBreakdown: Record<UnitStatus, number> = {
+    IN_WAREHOUSE: 0,
+    RESERVED: 0,
+    IN_TRANSIT: 0,
+    IN_BRANCH: 0,
+    SOLD: 0,
+    DAMAGED_REPAIR: 0,
+    PENDING_SERIAL: 0,
+    REPOSSESSED: 0,
+  };
+
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getSkuDetailPageData',
+    resourceTable: 'inventory_units',
+    resourceId: sku,
+  });
+  if (!auth.ok) {
+    return {
+      units: [],
+      totalMatching: 0,
+      statusBreakdown: emptyBreakdown,
+      soldSalesMap: {},
+      error: auth.error,
+    };
+  }
+
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = await createClient();
+  }
+
+  const pageSize = Math.max(1, Math.min(100, opts?.pageSize || 10));
+  const page = Math.max(1, opts?.page || 1);
+  const offset = (page - 1) * pageSize;
+  const cleanSearch = (opts?.search || '').trim();
+  const statusFilter = opts?.statusFilter || (cleanSearch ? 'ALL' : 'ACTIVE');
+
+  let unitsQuery = supabase
+    .from('inventory_units')
+    .select('serial_number, sku, status, location_id, upload_date, locations(name, type)', {
+      count: 'exact',
+    })
+    .eq('sku', sku)
+    .order('upload_date', { ascending: true })
+    .order('serial_number', { ascending: true })
+    .range(offset, offset + pageSize - 1);
+
+  if (cleanSearch) {
+    unitsQuery = unitsQuery.ilike('serial_number', `%${cleanSearch}%`);
+  }
+
+  if (statusFilter === 'ACTIVE') {
+    // When searching directly under Active Stock, include SOLD matches so searches never miss
+    if (!cleanSearch) {
+      unitsQuery = unitsQuery.neq('status', 'SOLD');
+    }
+  } else if (statusFilter !== 'ALL') {
+    unitsQuery = unitsQuery.eq('status', statusFilter);
+  }
+
+  const [summaryRes, unitsRes] = await Promise.all([
+    supabase
+      .from('inventory_stock_summary')
+      .select('status, count')
+      .eq('sku', sku),
+    unitsQuery,
+  ]);
+
+  if (summaryRes.error) {
+    return {
+      units: [],
+      totalMatching: 0,
+      statusBreakdown: emptyBreakdown,
+      soldSalesMap: {},
+      error: summaryRes.error.message,
+    };
+  }
+  if (unitsRes.error) {
+    return {
+      units: [],
+      totalMatching: 0,
+      statusBreakdown: emptyBreakdown,
+      soldSalesMap: {},
+      error: unitsRes.error.message,
+    };
+  }
+
+  const breakdown: Record<UnitStatus, number> = { ...emptyBreakdown };
+  for (const row of summaryRes.data || []) {
+    const st = row.status as UnitStatus;
+    if (st in breakdown) {
+      breakdown[st] += Number(row.count) || 0;
+    }
+  }
+
+  const pageUnits = (unitsRes.data || []) as InventoryUnit[];
+  const soldSerialsOnPage = pageUnits
+    .filter((u) => u.status === 'SOLD' && u.serial_number)
+    .map((u) => u.serial_number);
+
+  const soldSalesMap =
+    soldSerialsOnPage.length > 0 ? await getSoldUnitSalesMap(soldSerialsOnPage) : {};
+
+  return {
+    units: pageUnits,
+    totalMatching: typeof unitsRes.count === 'number' ? unitsRes.count : pageUnits.length,
+    statusBreakdown: breakdown,
+    soldSalesMap,
+    error: null,
+  };
+}
+
 export async function getUnitsBySku(
   sku: string,
   filters?: {
@@ -189,7 +322,12 @@ export async function getSoldUnitSalesMap(
   );
   if (uniqueSns.length === 0) return {};
 
-  const supabase = (await createClient()) as any;
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = (await createClient()) as any;
+  }
   const result: Record<string, SoldUnitSaleLink> = {};
   const CHUNK_SIZE = 200;
 
@@ -315,7 +453,19 @@ export async function getStockSummary(): Promise<{
   data: StockSummary[];
   error: string | null;
 }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getStockSummary',
+    resourceTable: 'inventory_units',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = await createClient();
+  }
 
   const [productsRes, summaryRes] = await Promise.all([
     supabase
@@ -472,7 +622,20 @@ export async function getLocationSkuStock(): Promise<{
   data: { location_id: string; sku: string; status: string; count: number }[];
   error: string | null;
 }> {
-  const supabase = await createClient();
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getLocationSkuStock',
+    resourceTable: 'inventory_units',
+  });
+  if (!auth.ok) return { data: [], error: auth.error };
+
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = await createClient();
+  }
+
   const { data, error } = await supabase
     .from('location_sku_stock_summary')
     .select('location_id, sku, status, count')

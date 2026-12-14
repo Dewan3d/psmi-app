@@ -52,6 +52,7 @@ import InboundDeleteBlockedModal from '../components/inbound-delete-blocked-moda
 import { ModalWrapper } from '../components/modal-wrapper';
 import { useUser } from '../components/user-context';
 import { DateFilterBar, TemporalScope, getTemporalDateRange, matchesTemporalRange } from '../components/date-filter-bar';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 
 type InboundSummary = {
   id: string;
@@ -869,16 +870,42 @@ export default function InboundPage() {
     currentPage * ITEMS_PER_PAGE
   );
 
-  async function fetchTransactions() {
-    setLoading(true);
-    const result = await listInboundTransactions();
-    if (result.error) {
-      setError(result.error);
-    } else {
-      setTransactions((result.data || []) as any);
-      setError(null);
+  async function fetchTransactions(opts?: { bypassCache?: boolean }) {
+    const cacheKey = '/api/read/inbound';
+    if (!opts?.bypassCache) {
+      const cached = getCachedRead<{ data: InboundSummary[]; error: string | null }>(cacheKey);
+      if (cached && Array.isArray(cached.data)) {
+        setTransactions(cached.data);
+        setError(null);
+        setLoading(false);
+        fetchReadJson<{ data: InboundSummary[]; error: string | null }>(cacheKey, { bypassCache: true })
+          .then((fresh) => {
+            if (Array.isArray(fresh?.data)) {
+              setTransactions(fresh.data);
+              setError(null);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
     }
-    setLoading(false);
+
+    setLoading(true);
+    try {
+      const result = await fetchReadJson<{ data: InboundSummary[]; error: string | null }>(cacheKey, {
+        bypassCache: opts?.bypassCache,
+      });
+      if (result.error) {
+        setError(result.error);
+      } else {
+        setTransactions((result.data || []) as any);
+        setError(null);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load inbound receipts.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   const [txnToDelete, setTxnToDelete] = useState<InboundSummary | null>(null);
@@ -929,7 +956,7 @@ export default function InboundPage() {
         customMessage: res.error,
       });
     } else {
-      await fetchTransactions();
+      await fetchTransactions({ bypassCache: true });
       setFeedback({
         isOpen: true,
         type: 'success',
@@ -954,7 +981,7 @@ export default function InboundPage() {
           onClose={() => setShowModal(false)}
           onSuccess={(newTxnId, pendingCount, meta) => {
             setShowModal(false);
-            fetchTransactions();
+            fetchTransactions({ bypassCache: true });
             if (pendingCount && pendingCount > 0 && newTxnId) {
               setPendingHandoff({
                 isOpen: true,

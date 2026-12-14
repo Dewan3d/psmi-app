@@ -6,7 +6,6 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
-import * as XLSX from 'xlsx';
 import {
   ShieldCheck,
   Upload,
@@ -46,6 +45,7 @@ import {
   type GroundZeroBaselineRow,
 } from '@/actions/shs/ground-zero';
 import { useUser } from '../../components/user-context';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 
 type ActiveTab = 'matrix' | 'verify' | 'unclaimed' | 'lock';
 type MatrixStatusFilter = 'ALL' | 'FLAGGED' | 'SHORTFALL' | 'SURPLUS' | 'MATCHED' | 'VERIFIED' | 'ACCESSORIES';
@@ -137,11 +137,11 @@ export default function GroundZeroBaselinePage() {
   const [serialAlerts, setSerialAlerts] = useState<any[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    try {
-      const ov = await getGroundZeroOverviewAction();
+  const loadOverview = useCallback(async (bypassCache = false) => {
+    const url = '/api/read/shs/ground-zero';
+    const applyOverview = (ov: GroundZeroOverview) => {
       setOverview(ov);
+      setBanner((prev) => (prev?.type === 'error' ? null : prev));
       if (ov.config?.as_of_date) {
         const d = new Date(ov.config.as_of_date);
         d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -150,6 +150,33 @@ export default function GroundZeroBaselinePage() {
       if (ov.config?.notes) {
         setLockNotes(ov.config.notes);
       }
+    };
+
+    if (!bypassCache) {
+      const cached = getCachedRead<{ overview: GroundZeroOverview | null }>(url);
+      if (cached?.overview) {
+        applyOverview(cached.overview);
+        setLoading(false);
+        fetchReadJson<{ overview: GroundZeroOverview | null }>(url, { bypassCache: true })
+          .then((fresh) => {
+            if (fresh?.overview) applyOverview(fresh.overview);
+          })
+          .catch(() => { });
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetchReadJson<{ overview: GroundZeroOverview | null }>(url, { bypassCache });
+      if (res?.overview) {
+        applyOverview(res.overview);
+      }
+    } catch (err: any) {
+      setBanner({
+        type: 'error',
+        message: err?.message || 'Unable to load Ground Zero baseline data. Click Refresh to try again.',
+      });
     } finally {
       setLoading(false);
     }
@@ -375,14 +402,15 @@ export default function GroundZeroBaselinePage() {
       fd.append('file', file);
       const res = await importGroundZeroExcelAction(fd);
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
-      if (res.success) await loadOverview();
+      if (res.success) await loadOverview(true);
     } finally {
       setBusy(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  const handleExportRowExcel = (row: GroundZeroBaselineRow) => {
+  const handleExportRowExcel = async (row: GroundZeroBaselineRow) => {
+    const XLSX = await import('xlsx');
     const sheetRows = row.confirmed_serials.map((s) => ({
       '#': s.num,
       Branch: row.branch,
@@ -405,8 +433,9 @@ export default function GroundZeroBaselinePage() {
     XLSX.writeFile(wb, `GroundZero_${row.branch}_${row.sku}.xlsx`);
   };
 
-  const handleExportAllFlaggedExcel = () => {
+  const handleExportAllFlaggedExcel = async () => {
     if (!overview) return;
+    const XLSX = await import('xlsx');
     const flagged = overview.rows.filter(
       (r) => r.is_serialized && (r.status === 'SHORTFALL' || r.status === 'SURPLUS')
     );
@@ -445,7 +474,7 @@ export default function GroundZeroBaselinePage() {
       const res = await approveVerifyModeSessionAction(sessionId);
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
       if (res.success) {
-        await Promise.all([loadSessions(), loadOverview()]);
+        await Promise.all([loadSessions(), loadOverview(true)]);
       }
     } finally {
       setBusy(false);
@@ -463,7 +492,7 @@ export default function GroundZeroBaselinePage() {
       const res = await assignUnclaimedSerialAction(sn, targetBranch);
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
       if (res.success) {
-        await Promise.all([loadUnclaimed(unclaimedSearch), loadOverview()]);
+        await Promise.all([loadUnclaimed(unclaimedSearch), loadOverview(true)]);
       }
     } finally {
       setBusy(false);
@@ -478,7 +507,7 @@ export default function GroundZeroBaselinePage() {
         notes: lockNotes,
       });
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
-      if (res.success) await loadOverview();
+      if (res.success) await loadOverview(true);
     } finally {
       setBusy(false);
     }
@@ -489,7 +518,7 @@ export default function GroundZeroBaselinePage() {
     try {
       const res = await unlockGroundZeroBaselineAction();
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
-      if (res.success) await loadOverview();
+      if (res.success) await loadOverview(true);
     } finally {
       setBusy(false);
     }
@@ -501,7 +530,7 @@ export default function GroundZeroBaselinePage() {
     try {
       const res = await refreshGroundZeroLiveCrmAction();
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
-      if (res.success) await Promise.all([loadOverview(), loadUnclaimed(unclaimedSearch)]);
+      if (res.success) await Promise.all([loadOverview(true), loadUnclaimed(unclaimedSearch)]);
     } finally {
       setBusy(false);
     }
@@ -512,7 +541,7 @@ export default function GroundZeroBaselinePage() {
     try {
       const res = await runOngoingSerialGuardAction();
       setBanner({ type: res.success ? 'success' : 'error', message: res.message });
-      await Promise.all([loadAlerts(), loadOverview()]);
+      await Promise.all([loadAlerts(), loadOverview(true)]);
     } finally {
       setBusy(false);
     }
@@ -621,7 +650,7 @@ export default function GroundZeroBaselinePage() {
           <button
             type="button"
             disabled={loading}
-            onClick={loadOverview}
+            onClick={() => loadOverview(true)}
             aria-label="Refresh baseline data"
             title="Refresh"
             className="p-2 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-1"
@@ -652,8 +681,8 @@ export default function GroundZeroBaselinePage() {
         <div
           role="status"
           className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${banner.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-900'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : 'bg-red-50 border-red-200 text-red-900'
             }`}
         >
           <div className="flex items-center gap-2">
@@ -734,8 +763,8 @@ export default function GroundZeroBaselinePage() {
                 type="button"
                 onClick={() => handleMetricSelect('ALL')}
                 className={`p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${activeTab === 'matrix' && statusFilter === 'ALL'
-                    ? 'bg-slate-50/90'
-                    : 'hover:bg-slate-50/60'
+                  ? 'bg-slate-50/90'
+                  : 'hover:bg-slate-50/60'
                   }`}
               >
                 <span className="text-xs font-medium text-slate-600 block">Branches</span>
@@ -751,8 +780,8 @@ export default function GroundZeroBaselinePage() {
                 type="button"
                 onClick={() => handleMetricSelect('MATCHED')}
                 className={`p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${activeTab === 'matrix' && statusFilter === 'MATCHED'
-                    ? 'bg-emerald-50/50'
-                    : 'hover:bg-slate-50/60'
+                  ? 'bg-emerald-50/50'
+                  : 'hover:bg-slate-50/60'
                   }`}
               >
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
@@ -771,8 +800,8 @@ export default function GroundZeroBaselinePage() {
                 type="button"
                 onClick={() => handleMetricSelect('SHORTFALL')}
                 className={`p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${activeTab === 'matrix' && statusFilter === 'SHORTFALL'
-                    ? 'bg-amber-50/50'
-                    : 'hover:bg-slate-50/60'
+                  ? 'bg-amber-50/50'
+                  : 'hover:bg-slate-50/60'
                   }`}
               >
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
@@ -791,8 +820,8 @@ export default function GroundZeroBaselinePage() {
                 type="button"
                 onClick={() => handleMetricSelect('SURPLUS')}
                 className={`p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${activeTab === 'matrix' && statusFilter === 'SURPLUS'
-                    ? 'bg-red-50/50'
-                    : 'hover:bg-slate-50/60'
+                  ? 'bg-red-50/50'
+                  : 'hover:bg-slate-50/60'
                   }`}
               >
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
@@ -880,8 +909,8 @@ export default function GroundZeroBaselinePage() {
                       }
                     }}
                     className={`relative px-3.5 py-3 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap border-b-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${isActive
-                        ? 'border-slate-900 text-slate-900'
-                        : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+                      ? 'border-slate-900 text-slate-900'
+                      : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
                       }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -889,10 +918,10 @@ export default function GroundZeroBaselinePage() {
                     {tab.badge > 0 && (
                       <span
                         className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${isAlert
-                            ? 'bg-amber-100 text-amber-800'
-                            : isActive
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-slate-100 text-slate-700'
+                          ? 'bg-amber-100 text-amber-800'
+                          : isActive
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700'
                           }`}
                       >
                         {tab.badge}
@@ -986,8 +1015,8 @@ export default function GroundZeroBaselinePage() {
                         type="button"
                         onClick={() => setStatusFilter(chip.id)}
                         className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${active
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                       >
                         {chip.label}
@@ -1120,8 +1149,8 @@ export default function GroundZeroBaselinePage() {
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <span
                                   className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${row.is_serialized
-                                      ? 'bg-slate-100 text-slate-700'
-                                      : 'bg-slate-100 text-slate-600'
+                                    ? 'bg-slate-100 text-slate-700'
+                                    : 'bg-slate-100 text-slate-600'
                                     }`}
                                 >
                                   {row.is_serialized ? 'Serialized' : 'Accessory'}
@@ -1135,10 +1164,10 @@ export default function GroundZeroBaselinePage() {
                               </td>
                               <td
                                 className={`px-4 py-3 text-right font-bold tabular-nums ${row.variance === 0
-                                    ? 'text-emerald-700'
-                                    : row.variance < 0
-                                      ? 'text-amber-700'
-                                      : 'text-red-700'
+                                  ? 'text-emerald-700'
+                                  : row.variance < 0
+                                    ? 'text-amber-700'
+                                    : 'text-red-700'
                                   }`}
                               >
                                 {row.variance > 0 ? `+${row.variance}` : row.variance}
@@ -1178,8 +1207,8 @@ export default function GroundZeroBaselinePage() {
                                     <Link
                                       href={verifyHref}
                                       className={`px-3 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1 transition-colors ${isFlagged
-                                          ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'
-                                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                                        ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'
+                                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                                         }`}
                                     >
                                       {isFlagged ? 'Verify' : 'Inspect'}
@@ -1237,10 +1266,10 @@ export default function GroundZeroBaselinePage() {
                               <span className="text-xs text-slate-500 block">Variance</span>
                               <span
                                 className={`text-sm font-bold tabular-nums ${row.variance === 0
-                                    ? 'text-emerald-700'
-                                    : row.variance < 0
-                                      ? 'text-amber-700'
-                                      : 'text-red-700'
+                                  ? 'text-emerald-700'
+                                  : row.variance < 0
+                                    ? 'text-amber-700'
+                                    : 'text-red-700'
                                   }`}
                               >
                                 {row.variance > 0 ? `+${row.variance}` : row.variance}
@@ -1263,8 +1292,8 @@ export default function GroundZeroBaselinePage() {
                               <Link
                                 href={verifyHref}
                                 className={`flex-1 py-2.5 text-xs font-semibold rounded-lg text-center ${isFlagged
-                                    ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                  ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                                   }`}
                               >
                                 {isFlagged ? 'Verify' : 'Inspect'}
@@ -1497,8 +1526,8 @@ export default function GroundZeroBaselinePage() {
                             <td className="px-4 py-3">
                               <span
                                 className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${s.status === 'APPROVED'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-amber-100 text-amber-800'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
                                   }`}
                               >
                                 {s.status === 'APPROVED' ? 'Approved' : 'Pending review'}
@@ -1657,8 +1686,8 @@ export default function GroundZeroBaselinePage() {
                   </div>
                   <span
                     className={`px-3 py-1 rounded-full text-xs font-semibold ${isLocked
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
                       }`}
                   >
                     {isLocked ? 'Locked' : 'Unlocked'}
@@ -1797,8 +1826,8 @@ export default function GroundZeroBaselinePage() {
                             <td className="px-4 py-3">
                               <span
                                 className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${a.status === 'OPEN'
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-slate-100 text-slate-700'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-slate-100 text-slate-700'
                                   }`}
                               >
                                 {a.status}

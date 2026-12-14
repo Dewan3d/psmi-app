@@ -8,9 +8,6 @@
 // - Filtered Branch Scan Log Export (Multi-sheet Excel via exceljs)
 // ============================================================
 
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import ExcelJS from 'exceljs';
 import type { ScanHistoryEntry } from '@/actions/shs/scan-history';
 
 export function formatReasonLabel(reason: string): string {
@@ -42,7 +39,11 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 }
 
 // ── 1. SINGLE-SHIPMENT DISPATCH / RETURN SLIP (PDF) ────────────
-export function downloadShipmentSlipPdf(entry: ScanHistoryEntry) {
+export async function downloadShipmentSlipPdf(entry: ScanHistoryEntry) {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -180,6 +181,7 @@ export function downloadShipmentSlipPdf(entry: ScanHistoryEntry) {
 
 // ── 2. SINGLE-SHIPMENT DISPATCH / RETURN SLIP (EXCEL) ──────────
 export async function downloadShipmentSlipExcel(entry: ScanHistoryEntry) {
+  const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PSMI System';
   wb.created = new Date();
@@ -252,6 +254,7 @@ export async function downloadShipmentSlipExcel(entry: ScanHistoryEntry) {
 
 // ── 3. FILTERED BRANCH SCAN LOG EXPORT (MULTI-SHEET EXCEL) ─────
 export async function downloadFilteredScanLogExcel(entries: ScanHistoryEntry[]) {
+  const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PSMI System';
   wb.created = new Date();

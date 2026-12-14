@@ -30,6 +30,7 @@ import { StockSummary, ProductCategory, Location } from '@/lib/types/database';
 import { createProduct } from '@/actions/products';
 import { exportInventoryXLSX } from '@/actions/inventory';
 import { useUser } from '@/app/(dashboard)/components/user-context';
+import { LoadErrorBanner } from '@/app/(dashboard)/components/load-error-banner';
 
 const ITEMS_PER_PAGE = 10;
 
@@ -44,14 +45,16 @@ export default function InventoryCatalogueClient({
   initialStockSummary,
   locations = [],
   initialLocationSkuStock = [],
+  loadError = null,
 }: {
   initialStockSummary: StockSummary[];
   locations?: Location[];
   initialLocationSkuStock?: LocationSkuStockItem[];
+  loadError?: string | null;
 }) {
   const router = useRouter();
   const { isViewer } = useUser();
-  const [stockSummary, setStockSummary] = useState<StockSummary[]>(initialStockSummary);
+  const stockSummary = initialStockSummary;
   const [isAddOpen, setIsAddOpen] = useState(false);
 
   // Search, Category & Location Filter State
@@ -417,7 +420,16 @@ export default function InventoryCatalogueClient({
           })}
         </div>
 
-        {stockSummary.length === 0 ? (
+        {loadError && (
+          <div className="p-4 border-b border-slate-100">
+            <LoadErrorBanner
+              title="Could not load inventory catalogue"
+              message={loadError}
+            />
+          </div>
+        )}
+
+        {stockSummary.length === 0 && !loadError ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <div className="p-4 bg-slate-50 rounded-2xl mb-3">
               <Boxes className="w-8 h-8 text-slate-300" />
@@ -429,6 +441,10 @@ export default function InventoryCatalogueClient({
             >
               + Create your first SKU
             </button>
+          </div>
+        ) : stockSummary.length === 0 && loadError ? (
+          <div className="py-12 text-center text-xs text-slate-500">
+            Waiting for inventory data to reconnect...
           </div>
         ) : filteredStock.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">

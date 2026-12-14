@@ -8,9 +8,87 @@
 // mutations) are recorded to public.audit_log.
 // ============================================================
 
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import type { UserRole } from '@/lib/types/database';
+import type { Profile, UserRole } from '@/lib/types/database';
+
+type CachedAuthLookup = {
+  user: { id: string; email?: string | null } | null;
+  profile: {
+    id: string;
+    full_name: string | null;
+    role: string;
+    location_id: string | null;
+    is_approved: boolean | null;
+    created_at?: string | null;
+    email?: string | null;
+    location_name?: string | null;
+  } | null;
+};
+
+// Request-scoped deduplication: shares a single auth.getUser() + profiles query
+// across all Server Actions & Server Components executed during one HTTP request.
+const getRequestAuthAndProfile = cache(async (): Promise<CachedAuthLookup> => {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { user: null, profile: null };
+  }
+
+  const admin = createAdminClient();
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('id, full_name, role, location_id, is_approved, created_at, email, locations(name)')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (!profile) {
+    return { user: { id: user.id, email: user.email }, profile: null };
+  }
+
+  const locName =
+    (profile.locations as unknown as { name?: string } | null)?.name || null;
+
+  return {
+    user: { id: user.id, email: user.email },
+    profile: {
+      id: profile.id,
+      full_name: profile.full_name,
+      role: profile.role,
+      location_id: profile.location_id,
+      is_approved: profile.is_approved,
+      created_at: profile.created_at,
+      email: profile.email || user.email || null,
+      location_name: locName,
+    },
+  };
+});
+
+/**
+ * Returns the authenticated user's Profile for initial SSR hydration in Server Layouts
+ * (shares the request-scoped cache with requireAccess() for zero extra DB calls).
+ */
+export async function getInitialServerProfile(): Promise<Profile | null> {
+  try {
+    const { user, profile } = await getRequestAuthAndProfile();
+    if (!user || !profile) return null;
+    return {
+      id: profile.id,
+      full_name: profile.full_name || user.email || 'PSMI User',
+      role: profile.role as UserRole,
+      location_id: profile.location_id || null,
+      created_at: profile.created_at || new Date().toISOString(),
+      email: profile.email || user.email || null,
+      is_approved: profile.is_approved ?? true,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface AccessContext {
   userId: string;
@@ -65,10 +143,7 @@ export async function requireAccess(opts: {
   resourceId?: string;
   logSuccess?: boolean;
 }): Promise<RequireAccessResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile } = await getRequestAuthAndProfile();
 
   const tableName = opts.resourceTable || 'access_guard';
   const recordId = opts.resourceId || opts.actionName || 'unknown_action';
@@ -87,13 +162,6 @@ export async function requireAccess(opts: {
     });
     return { ok: false, error: 'Unauthorized: please sign in.' };
   }
-
-  const admin = createAdminClient();
-  const { data: profile } = await admin
-    .from('profiles')
-    .select('id, full_name, role, location_id, is_approved')
-    .eq('id', user.id)
-    .maybeSingle();
 
   if (!profile) {
     await logAuditEvent({
@@ -217,34 +285,12 @@ export async function getScrAssignedBranch(): Promise<{
   locationId: string | null;
   locationName: string | null;
 } | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-
-  const admin = createAdminClient();
-  const { data: profile } = await admin
-    .from('profiles')
-    .select('role, location_id')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (!profile || profile.role !== 'SCR') return null;
-
-  let locationName: string | null = null;
-  if (profile.location_id) {
-    const { data: loc } = await admin
-      .from('locations')
-      .select('name')
-      .eq('id', profile.location_id)
-      .maybeSingle();
-    locationName = loc?.name || null;
-  }
+  const { user, profile } = await getRequestAuthAndProfile();
+  if (!user || !profile || profile.role !== 'SCR') return null;
 
   return {
     userId: user.id,
     locationId: profile.location_id || null,
-    locationName,
+    locationName: profile.location_name || null,
   };
 }

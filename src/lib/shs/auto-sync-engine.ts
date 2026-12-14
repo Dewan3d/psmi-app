@@ -26,10 +26,12 @@ import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
 import {
   buildLiveBranchLedgerSnapshot,
+  clearLiveLedgerSnapshotCache,
   fetchAllParallel,
   invalidateShsCloudSnapshots,
   replayLiveShsLedger,
   resolveGroundZeroCutoffIso,
+  SECONDARY_CLOUD_SNAPSHOT_KEYS,
 } from '@/lib/shs/live-ledger-engine';
 
 const CUTOFF_DATE = '2026-09-29';
@@ -881,9 +883,7 @@ async function runShsAutoSyncWithToken(
           .eq('psmi_sync_status', 'PENDING');
       }
     }
-    if (summary.details.itemsInserted > 0) {
-      await invalidateShsCloudSnapshots();
-    }
+    const hasNewDetails = summary.details.itemsInserted > 0;
 
     await updateSyncState(
       admin,
@@ -1153,20 +1153,31 @@ async function runShsAutoSyncWithToken(
       }
     }
 
-    // ── 7. Replay Live SHS Ledger (Historical Movements + Pre-warm Unified Snapshot) ──
+    // ── 7. Replay Live SHS Ledger (Time-budgeted so auto-sync never hits 60s timeout) ──
+    // CRITICAL: Never delete `live_branch_snapshot_v2` before computing the new one;
+    // `buildLiveBranchLedgerSnapshot({ forceFresh: true })` atomically UPSERTS over the old key.
+    let ledgerChanged = false;
     try {
-      const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: !custodyUpdated });
-      if (custodyUpdated || ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0) {
-        await invalidateShsCloudSnapshots();
-        await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => { });
+      if (Date.now() - runStartedMs < 36_000) {
+        const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: !custodyUpdated });
+        ledgerChanged = ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0;
+        summary.ledger = {
+          asOfIso: ledgerRes.asOfIso,
+          postCutoffTransfers: ledgerRes.postCutoffTransfers,
+          postCutoffSales: ledgerRes.postCutoffSales,
+          walletRowsUpserted: ledgerRes.walletRowsUpserted,
+          inventoryUnitsAligned: ledgerRes.inventoryUnitsUpdated + ledgerRes.inventoryUnitsInserted,
+        };
       }
-      summary.ledger = {
-        asOfIso: ledgerRes.asOfIso,
-        postCutoffTransfers: ledgerRes.postCutoffTransfers,
-        postCutoffSales: ledgerRes.postCutoffSales,
-        walletRowsUpserted: ledgerRes.walletRowsUpserted,
-        inventoryUnitsAligned: ledgerRes.inventoryUnitsUpdated + ledgerRes.inventoryUnitsInserted,
-      };
+
+      const needsSnapshotRefresh = custodyUpdated || hasNewDetails || ledgerChanged;
+      if (needsSnapshotRefresh && Date.now() - runStartedMs < 46_000) {
+        // Atomic upsert: users always hit a warm snapshot even during refresh
+        await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => { });
+        clearLiveLedgerSnapshotCache();
+        // Secondary views (outbounds log, analytics) can refresh lazily on next visit
+        await invalidateShsCloudSnapshots(SECONDARY_CLOUD_SNAPSHOT_KEYS).catch(() => { });
+      }
     } catch (ledgerErr: any) {
       console.error('Non-fatal live ledger replay warning:', ledgerErr?.message || ledgerErr);
     }

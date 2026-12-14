@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { signOut } from '@/actions/auth';
+import { invalidateReadCache } from '@/lib/utils/client-read-cache';
 import { useUser } from './user-context';
 import ConfirmModal from './confirm-modal';
 
@@ -68,6 +69,7 @@ export function UserProfileDropdown() {
   const handleConfirmSignOut = async () => {
     setShowConfirmSignOut(false);
     setIsSigningOut(true);
+    invalidateReadCache();
     try {
       await signOut();
     } catch {

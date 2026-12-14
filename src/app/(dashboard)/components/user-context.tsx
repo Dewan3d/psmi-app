@@ -35,9 +35,15 @@ const UserContext = createContext<UserContextValue>({
   refetch: async () => {},
 });
 
-export function UserProvider({ children }: { children: React.ReactNode }) {
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+export function UserProvider({
+  children,
+  initialProfile = null,
+}: {
+  children: React.ReactNode;
+  initialProfile?: Profile | null;
+}) {
+  const [profile, setProfile] = useState<Profile | null>(initialProfile);
+  const [loading, setLoading] = useState<boolean>(!initialProfile);
 
   const loadUser = useCallback(async () => {
     try {
@@ -55,9 +61,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only fetch on mount if Server Layout did not already supply the profile
   useEffect(() => {
-    loadUser();
-  }, [loadUser]);
+    if (!initialProfile) {
+      loadUser();
+    }
+  }, [initialProfile, loadUser]);
 
   const role = profile?.role || null;
   const locationId = profile?.location_id || null;

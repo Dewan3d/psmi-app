@@ -4,6 +4,7 @@
 
 import { getLowStockAlerts } from '@/actions/dashboard';
 import { listProducts } from '@/actions/products';
+import { LoadErrorBanner } from '@/app/(dashboard)/components/load-error-banner';
 import LowStockClient from './LowStockClient';
 
 export default async function LowStockPage() {
@@ -11,6 +12,8 @@ export default async function LowStockPage() {
     getLowStockAlerts(),
     listProducts(),
   ]);
+
+  const loadError = alertsResult.error || productsResult.error || null;
 
   // Build a map of product image URLs and model names keyed by SKU
   const productMap: Record<string, { image_url: string | null; model_name: string; category_badge: string }> = {};
@@ -23,9 +26,17 @@ export default async function LowStockPage() {
   }
 
   return (
-    <LowStockClient
-      alerts={alertsResult.data || []}
-      productMap={productMap}
-    />
+    <div className="space-y-4">
+      {loadError && (
+        <LoadErrorBanner
+          title="Could not load low stock alerts"
+          message={loadError}
+        />
+      )}
+      <LowStockClient
+        alerts={alertsResult.data || []}
+        productMap={productMap}
+      />
+    </div>
   );
 }

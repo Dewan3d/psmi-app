@@ -27,7 +27,6 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import {
-  getSystemNotifications,
   type AppNotification,
   type LowStockNotificationItem,
 } from '@/actions/notifications';
@@ -121,27 +120,43 @@ export function NotificationBellPopover() {
   const fetchNotifs = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await getSystemNotifications();
-      if (res.data) {
+      const resp = await fetch('/api/notifications', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const res = await resp.json();
+      if (res?.data) {
         setNotifications(res.data);
       }
-      if (res.lowStock) {
+      if (res?.lowStock) {
         setLowStock(res.lowStock);
       }
       lastFetchedAtRef.current = Date.now();
+    } catch {
+      // Non-fatal background notification poll
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchNotifs();
+    // Defer initial 9-query notification fetch so it never competes with page content at t=0ms
+    const initialTimer = setTimeout(() => {
+      if (lastFetchedAtRef.current === 0) {
+        fetchNotifs();
+      }
+    }, 1500);
     // Poll every 2 minutes when tab is active
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchNotifs();
     }, 120_000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
   }, [fetchNotifs]);
 
   const handleToggleOpen = () => {

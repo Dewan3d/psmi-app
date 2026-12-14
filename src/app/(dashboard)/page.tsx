@@ -14,6 +14,7 @@ import {
   getMainWarehouseStockByModel,
 } from '@/actions/dashboard';
 import StockInfographicContainer from './components/stock-infographic-container';
+import { LoadErrorBanner } from './components/load-error-banner';
 import Link from 'next/link';
 import {
   Package,
@@ -111,6 +112,15 @@ export default async function DashboardPage() {
     getMainWarehouseStockByModel(),
   ]);
 
+  const loadError =
+    locationData.error ||
+    salesData.error ||
+    activityData.error ||
+    alertData.error ||
+    stockCategoryData.error ||
+    mainWarehouseData.error ||
+    null;
+
   // Compute KPI totals from location data
   const totalUnits = locationData.data.reduce(
     (acc, loc) => acc + loc.total_units,
@@ -128,6 +138,13 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {loadError && (
+        <LoadErrorBanner
+          title="Some dashboard metrics could not be loaded"
+          message={loadError}
+        />
+      )}
+
       {/* ── Page Header ──────────────────────────────────────── */}
       <div>
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">

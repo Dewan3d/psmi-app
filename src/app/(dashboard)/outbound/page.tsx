@@ -66,6 +66,8 @@ import { OutboundDetailModal } from './components/outbound-detail-modal';
 import { useUser } from '../components/user-context';
 import { useOutboundProgress } from '../components/outbound-progress-context';
 import { DateFilterBar, TemporalScope, getTemporalDateRange, matchesTemporalRange } from '../components/date-filter-bar';
+import { LoadErrorBanner } from '../components/load-error-banner';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 
 type OutboundSummary = {
   id: string;
@@ -2151,83 +2153,43 @@ export default function OutboundPage() {
   const totalPages = Math.ceil(filteredTransactions.length / pageSize) || 1;
   const paginatedTxns = filteredTransactions.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  async function fetchTransactions() {
-    setLoading(true);
-    const supabase = (createClient()) as any;
-    const { data, error: fetchError } = await supabase
-      .from('transactions')
-      .select(`
-        id,
-        tracking_number,
-        route,
-        created_at,
-        verified,
-        notes,
-        customer_name,
-        sales_manager,
-        is_donation,
-        donation_program,
-        total_units_ordered,
-        from_loc:locations!from_location_id(name),
-        to_loc:locations!to_location_id(name),
-        profiles(full_name),
-        transaction_items(
-          serial_number,
-          inventory_units(
-            sku,
-            products(model_name, category_badge)
-          )
-        )
-      `)
-      .eq('type', 'OUTBOUND')
-      .order('created_at', { ascending: false })
-      .limit(1000);
+  async function fetchTransactions(opts?: { silent?: boolean; bypassCache?: boolean }) {
+    const cacheKey = '/api/read/outbound';
+    if (!opts?.bypassCache) {
+      const cached = getCachedRead<{ data: OutboundSummary[]; error: string | null }>(cacheKey);
+      if (cached && Array.isArray(cached.data)) {
+        setTransactions(cached.data);
+        setError(null);
+        setLoading(false);
+        // Revalidate in background without blocking the UI
+        fetchReadJson<{ data: OutboundSummary[]; error: string | null }>(cacheKey, { bypassCache: true })
+          .then((fresh) => {
+            if (Array.isArray(fresh?.data)) {
+              setTransactions(fresh.data);
+              setError(null);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+    }
 
-    if (fetchError) { setError(fetchError.message); setLoading(false); return; }
-
-    setTransactions(
-      (data || []).map((t: any) => {
-        const items = t.transaction_items || [];
-        const firstItem = items[0];
-        const sku = firstItem?.inventory_units?.sku || '';
-        const modelName = firstItem?.inventory_units?.products?.model_name || '';
-
-        // Category breakdown of all items in this transaction
-        const categories: string[] = items.map(
-          (ti: any) => ti.inventory_units?.products?.category_badge || 'OTHER'
-        );
-
-        const hasPowerStation = categories.some((c) => c === 'POWER_STATION');
-        const hasSHS = categories.some((c) => c === 'SHS');
-        const hasAccessories = categories.some((c) => c === 'ACCESSORIES');
-
-        return {
-          id: t.id,
-          tracking_number: t.tracking_number,
-          route: t.route || 'UNKNOWN',
-          created_at: t.created_at,
-          verified: t.verified,
-          notes: t.notes,
-          customer_name: t.customer_name || null,
-          sales_manager: t.sales_manager || null,
-          from_name: t.from_loc?.name || 'Warehouse',
-          to_name: t.to_loc?.name || t.customer_name || (t.is_donation ? 'Donation Recipient' : 'Customer / B2B'),
-          user_name: t.profiles?.full_name || 'System',
-          item_count: items.length,
-          total_units_ordered: t.total_units_ordered ?? null,
-          sku,
-          model_name: modelName,
-          has_power_station: hasPowerStation,
-          has_shs: hasSHS,
-          has_accessories: hasAccessories,
-          categories_present: Array.from(new Set(categories)),
-          is_donation: Boolean(t.is_donation),
-          donation_program: t.donation_program || null,
-        };
-      })
-    );
-    setError(null);
-    setLoading(false);
+    if (!opts?.silent) setLoading(true);
+    try {
+      const res = await fetchReadJson<{ data: OutboundSummary[]; error: string | null }>(cacheKey, {
+        bypassCache: opts?.bypassCache,
+      });
+      if (res.error) {
+        setError(res.error);
+      } else {
+        setTransactions(res.data || []);
+        setError(null);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load outbound transactions.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   const [txnToDelete, setTxnToDelete] = useState<OutboundSummary | null>(null);
@@ -2241,7 +2203,7 @@ export default function OutboundPage() {
       alert(res.error);
     } else {
       setTxnToDelete(null);
-      await fetchTransactions();
+      await fetchTransactions({ bypassCache: true });
     }
   }
 
@@ -2268,7 +2230,7 @@ export default function OutboundPage() {
           title: 'Stock Delivered Successfully',
           message: `Dispatch ${tracking} has been marked as Stock Delivered! All ${deliveryTarget.item_count} items are now available in active branch inventory at ${branchName}.`,
         });
-        await fetchTransactions();
+        await fetchTransactions({ bypassCache: true });
       }
     } catch (err: any) {
       setIsDeliveryLoading(false);
@@ -2301,7 +2263,7 @@ export default function OutboundPage() {
           title: 'All Branch Transfers Delivered',
           message: `Marked ${res.deliveredCount} branch transfer(s) as Stock Delivered (${res.unitsUpdated.toLocaleString()} in-transit unit(s) moved to branch inventory).`,
         });
-        await fetchTransactions();
+        await fetchTransactions({ bypassCache: true });
       }
     } catch (err: any) {
       setIsBulkDeliverLoading(false);
@@ -2322,7 +2284,7 @@ export default function OutboundPage() {
     const hasActiveJobs = activeJobs.some((j) => j.status === 'processing');
     if (!hasActiveJobs) return;
     const interval = setInterval(() => {
-      fetchTransactions();
+      fetchTransactions({ silent: true, bypassCache: true });
     }, 2500);
     return () => clearInterval(interval);
   }, [activeJobs]);
@@ -2332,7 +2294,7 @@ export default function OutboundPage() {
       {showNewModal && (
         <NewOutboundModal
           onClose={() => setShowNewModal(false)}
-          onSuccess={() => { setShowNewModal(false); fetchTransactions(); }}
+          onSuccess={() => { setShowNewModal(false); fetchTransactions({ bypassCache: true }); }}
         />
       )}
       {verifyTarget && (
@@ -2340,7 +2302,7 @@ export default function OutboundPage() {
           transactionId={verifyTarget.id}
           trackingNumber={verifyTarget.tracking}
           onClose={() => setVerifyTarget(null)}
-          onVerified={() => { setVerifyTarget(null); fetchTransactions(); }}
+          onVerified={() => { setVerifyTarget(null); fetchTransactions({ bypassCache: true }); }}
         />
       )}
 
@@ -2777,7 +2739,16 @@ export default function OutboundPage() {
           </div>
         </div>
 
-        {error && <div className="p-5 text-center text-red-500 bg-red-50/50">Failed to load: {error}</div>}
+        {error && (
+          <div className="p-4">
+            <LoadErrorBanner
+              title="Failed to load outbound transactions"
+              message={error}
+              autoRetryOnce={false}
+              onRetry={() => fetchTransactions({ bypassCache: true })}
+            />
+          </div>
+        )}
         {loading && <div className="flex items-center justify-center py-16"><Loader2 className="w-6 h-6 text-slate-300 animate-spin" /></div>}
 
         {!loading && !error && transactions.length === 0 && (

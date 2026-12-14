@@ -16,10 +16,10 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { getBranchSummaries, getExcludedShsStockAction } from '@/actions/shs/integrity-engine';
 import type { BranchStockSummary, ExcludedShsStockSummary } from '@/lib/types/shs';
 import { ModalWrapper } from '../../components/modal-wrapper';
 import { useUser } from '../../components/user-context';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 
 type StatusFilter = 'ALL' | 'CRITICAL' | 'LOW_STOCK' | 'HEALTHY';
 
@@ -39,16 +39,42 @@ export default function ShsBranchStockRecordsPage() {
   const [branchQuery, setBranchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
-  const loadData = async () => {
+  const loadData = async (bypassCache = false) => {
+    const url = '/api/read/shs/records';
+    if (!bypassCache) {
+      const cached = getCachedRead<{
+        summaries: BranchStockSummary[];
+        excluded: ExcludedShsStockSummary | null;
+      }>(url);
+      if (cached && Array.isArray(cached.summaries)) {
+        setSummaries(cached.summaries);
+        setExcludedStock(cached.excluded);
+        setLoadError(null);
+        setIsLoading(false);
+        fetchReadJson<{
+          summaries: BranchStockSummary[];
+          excluded: ExcludedShsStockSummary | null;
+        }>(url, { bypassCache: true })
+          .then((fresh) => {
+            if (Array.isArray(fresh?.summaries)) {
+              setSummaries(fresh.summaries);
+              setExcludedStock(fresh.excluded);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [data, excluded] = await Promise.all([
-        getBranchSummaries(),
-        getExcludedShsStockAction(),
-      ]);
-      setSummaries(data);
-      setExcludedStock(excluded);
+      const res = await fetchReadJson<{
+        summaries: BranchStockSummary[];
+        excluded: ExcludedShsStockSummary | null;
+      }>(url, { bypassCache });
+      setSummaries(res.summaries || []);
+      setExcludedStock(res.excluded || null);
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load branch stock records.');
     } finally {
@@ -57,7 +83,7 @@ export default function ShsBranchStockRecordsPage() {
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
   const counts = useMemo(() => {
@@ -144,7 +170,7 @@ export default function ShsBranchStockRecordsPage() {
 
           <button
             type="button"
-            onClick={loadData}
+            onClick={() => loadData(true)}
             disabled={isLoading}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer disabled:opacity-50"
           >
@@ -166,7 +192,7 @@ export default function ShsBranchStockRecordsPage() {
           </div>
           <button
             type="button"
-            onClick={loadData}
+            onClick={() => loadData(true)}
             className="px-3.5 py-1.5 bg-white border border-red-200 hover:bg-red-100 text-red-700 text-xs font-semibold rounded-lg transition cursor-pointer"
           >
             Retry

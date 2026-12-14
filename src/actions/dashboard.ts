@@ -9,8 +9,17 @@
 
 import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
 import { LocationStock, LowStockAlert, ProductCategory, StockSummary, UnitStatus } from '@/lib/types/database';
+
+async function getAuthorizedDashboardClient(): Promise<any> {
+  try {
+    return createAdminClient();
+  } catch {
+    return await createClient();
+  }
+}
 
 const requireDashboardAccess = cache(async () =>
   requireAccess({
@@ -23,7 +32,7 @@ const requireDashboardAccess = cache(async () =>
 // Request-scoped deduplication so the 6 parallel Home Dashboard actions share
 // a single fetch of `products` and `inventory_stock_summary` per render!
 const getRequestProducts = cache(async () => {
-  const supabase = (await createClient()) as any;
+  const supabase = await getAuthorizedDashboardClient();
   const { data, error } = await supabase
     .from('products')
     .select('sku, model_name, category_badge, low_stock_threshold');
@@ -31,7 +40,7 @@ const getRequestProducts = cache(async () => {
 });
 
 const getRequestStockSummary = cache(async () => {
-  const supabase = (await createClient()) as any;
+  const supabase = await getAuthorizedDashboardClient();
   const { data, error } = await supabase
     .from('inventory_stock_summary')
     .select('sku, status, count');
@@ -45,7 +54,7 @@ export async function getInventoryByLocation(): Promise<{
   const auth = await requireDashboardAccess();
   if (!auth.ok) return { data: [], error: auth.error };
 
-  const supabase = (await createClient()) as any;
+  const supabase = await getAuthorizedDashboardClient();
 
   const [locRes, summaryRes] = await Promise.all([
     supabase.from('locations').select('*'),
@@ -119,7 +128,7 @@ export async function getSalesSummary(filters?: {
     };
   }
 
-  const supabase = (await createClient()) as any;
+  const supabase = await getAuthorizedDashboardClient();
 
   let query = supabase
     .from('transactions')
@@ -248,7 +257,7 @@ export async function getRecentActivity(
   const auth = await requireDashboardAccess();
   if (!auth.ok) return { data: [], error: auth.error };
 
-  const supabase = (await createClient()) as any;
+  const supabase = await getAuthorizedDashboardClient();
 
   const { data, error } = await supabase
     .from('transactions')

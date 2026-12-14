@@ -51,6 +51,7 @@ ${payload.notes ? `- **Notes:** ${payload.notes}` : ''}
       const response = await fetch('https://www.pushplus.plus/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(3000),
         body: JSON.stringify({
           token: pushPlusToken,
           title: title,
@@ -64,7 +65,7 @@ ${payload.notes ? `- **Notes:** ${payload.notes}` : ''}
         console.log('[WeChat Alert] PushPlus notification sent successfully!');
         return { success: true };
       } else {
-        console.error('[WeChat Alert] PushPlus error:', result.msg);
+        console.warn('[WeChat Alert] PushPlus skipped/warning:', result.msg);
         return { success: false, error: result.msg };
       }
     }
@@ -73,6 +74,7 @@ ${payload.notes ? `- **Notes:** ${payload.notes}` : ''}
       const response = await fetch(`https://sctapi.ftqq.com/${serverChanKey}.send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: AbortSignal.timeout(3000),
         body: new URLSearchParams({
           title: title,
           desp: markdownBody,

@@ -19,11 +19,11 @@ import {
   X,
   Building2,
 } from 'lucide-react';
-import { getShsAnalyticsDataAction } from '@/actions/shs/integrity-engine';
 import type { ShsAnalyticsData } from '@/lib/types/shs';
 import type { SalesGranularity } from '@/actions/shs/sales-analytics';
 import SalesAnalyticsView from './components/sales-analytics-view';
 import BranchBreakdownView from './components/branch-breakdown-view';
+import { fetchReadJson, getCachedRead } from '@/lib/utils/client-read-cache';
 
 type AnalyticsTab = 'stock' | 'sales' | 'branches';
 type SkuCategoryFilter = 'ALL' | 'SHS' | 'ACCESSORY';
@@ -97,13 +97,35 @@ function ShsAnalyticsPageInner() {
     window.history.replaceState(null, '', nextUrl);
   }, [activeView, selectedBranch, salesGranularity, salesAnchorDate]);
 
-  const loadAnalytics = useCallback(async (branchArg: string) => {
+  const loadAnalytics = useCallback(async (branchArg: string, bypassCache = false) => {
+    const url = `/api/read/shs/analytics?branch=${encodeURIComponent(branchArg)}`;
+    if (!bypassCache) {
+      const cached = getCachedRead<{ data: ShsAnalyticsData | null }>(url);
+      if (cached?.data) {
+        setData(cached.data);
+        setLoadedStockBranch(branchArg);
+        setLoadError(null);
+        setIsLoading(false);
+        fetchReadJson<{ data: ShsAnalyticsData | null }>(url, { bypassCache: true })
+          .then((fresh) => {
+            if (fresh?.data) {
+              setData(fresh.data);
+              setLoadedStockBranch(branchArg);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
     setIsLoading(true);
     setLoadError(null);
     try {
-      const res = await getShsAnalyticsDataAction(branchArg);
-      setData(res);
-      setLoadedStockBranch(branchArg);
+      const res = await fetchReadJson<{ data: ShsAnalyticsData | null }>(url, { bypassCache });
+      if (res?.data) {
+        setData(res.data);
+        setLoadedStockBranch(branchArg);
+      }
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load SHS analytics right now.');
     } finally {

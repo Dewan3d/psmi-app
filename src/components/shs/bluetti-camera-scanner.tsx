@@ -14,7 +14,6 @@
 // ============================================================
 
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { Camera, X, Maximize2, Square, AlertTriangle, CheckCircle2, Package } from 'lucide-react';
 import { isPaygoBarcode } from '@/lib/shs/barcode-classifier';
 
@@ -197,7 +196,7 @@ export function BluettiCameraScanner({
   useEffect(() => {
     if (!isOpen) return;
 
-    let scanner: Html5Qrcode | null = null;
+    let scanner: any = null;
     let cancelled = false;
     setIsStarting(true);
     setStatusMsg(null);
@@ -205,6 +204,8 @@ export function BluettiCameraScanner({
 
     async function start() {
       try {
+        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+        if (cancelled) return;
         scanner = new Html5Qrcode(readerIdRef.current);
         let cameraSelector: string | { facingMode: string } = { facingMode: 'environment' };
 

@@ -14,6 +14,7 @@ import { signVerificationDocUrl } from '@/lib/storage/verification-docs';
 import type { OutboundRoute, Transaction } from '@/lib/types/database';
 import { sendWeChatOutboundNotification } from '@/lib/wechat';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 
 export async function reserveUnits(data: {
   serial_numbers: string[];
@@ -212,25 +213,29 @@ export async function createOutboundTransaction(data: {
   }
 
   // 4. Trigger automated WeChat notification (async non-blocking)
-  try {
-    const [{ data: fromLoc }, { data: toLoc }, { data: profile }] = await Promise.all([
-      supabase.from('locations').select('name').eq('id', data.from_location_id).single(),
-      data.to_location_id ? supabase.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
-      supabase.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
-    ]);
+  // Dispatch WeChat alert asynchronously after response completes (never blocks outbound UI)
+  after(async () => {
+    try {
+      const admin = createAdminClient();
+      const [{ data: fromLoc }, { data: toLoc }, { data: profile }] = await Promise.all([
+        admin.from('locations').select('name').eq('id', data.from_location_id).single(),
+        data.to_location_id ? admin.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
+        admin.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
+      ]);
 
-    sendWeChatOutboundNotification({
-      trackingNumber: transaction.tracking_number || 'N/A',
-      route: data.route,
-      fromLocation: fromLoc?.name || 'Main Warehouse',
-      toLocation: toLoc?.name || (data.route === 'B2B' ? 'Business Partner' : data.route === 'B2C' ? 'Customer Direct' : 'Branch Destination'),
-      itemsCount: data.serial_numbers.length,
-      dispatchedBy: profile?.full_name || undefined,
-      notes: data.notes || undefined,
-    }).catch(err => console.error('WeChat alert error:', err));
-  } catch (err) {
-    console.error('Error preparing WeChat alert payload:', err);
-  }
+      await sendWeChatOutboundNotification({
+        trackingNumber: transaction.tracking_number || 'N/A',
+        route: data.route,
+        fromLocation: fromLoc?.name || 'Main Warehouse',
+        toLocation: toLoc?.name || (data.route === 'B2B' ? 'Business Partner' : data.route === 'B2C' ? 'Customer Direct' : 'Branch Destination'),
+        itemsCount: data.serial_numbers.length,
+        dispatchedBy: profile?.full_name || undefined,
+        notes: data.notes || undefined,
+      });
+    } catch (err) {
+      console.warn('Background WeChat alert skipped:', err);
+    }
+  });
 
   return { data: transaction, error: null };
 }
@@ -410,26 +415,30 @@ export async function finalizeOutboundTransaction(data: {
     .eq('id', data.transaction_id);
 
   // 2. Send WeChat notification (async non-blocking)
-  try {
-    const [{ data: fromLoc }, { data: toLoc }, { data: profile }, { data: txn }] = await Promise.all([
-      supabase.from('locations').select('name').eq('id', data.from_location_id).single(),
-      data.to_location_id ? supabase.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
-      supabase.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
-      supabase.from('transactions').select('tracking_number').eq('id', data.transaction_id).single(),
-    ]);
+  // Dispatch WeChat alert asynchronously after response completes
+  after(async () => {
+    try {
+      const admin = createAdminClient();
+      const [{ data: fromLoc }, { data: toLoc }, { data: profile }, { data: txn }] = await Promise.all([
+        admin.from('locations').select('name').eq('id', data.from_location_id).single(),
+        data.to_location_id ? admin.from('locations').select('name').eq('id', data.to_location_id).single() : Promise.resolve({ data: null }),
+        admin.from('profiles').select('full_name').eq('id', auth.user.userId).single(),
+        admin.from('transactions').select('tracking_number').eq('id', data.transaction_id).single(),
+      ]);
 
-    sendWeChatOutboundNotification({
-      trackingNumber: txn?.tracking_number || 'N/A',
-      route: data.route,
-      fromLocation: fromLoc?.name || 'Main Warehouse',
-      toLocation: toLoc?.name || (data.route === 'B2B' ? 'Business Partner' : data.route === 'B2C' ? 'Customer Direct' : 'Branch Destination'),
-      itemsCount: data.items_count,
-      dispatchedBy: profile?.full_name || undefined,
-      notes: data.notes || undefined,
-    }).catch((err) => console.error('WeChat alert error:', err));
-  } catch (err) {
-    console.error('Error in WeChat dispatch alert:', err);
-  }
+      await sendWeChatOutboundNotification({
+        trackingNumber: txn?.tracking_number || 'N/A',
+        route: data.route,
+        fromLocation: fromLoc?.name || 'Main Warehouse',
+        toLocation: toLoc?.name || (data.route === 'B2B' ? 'Business Partner' : data.route === 'B2C' ? 'Customer Direct' : 'Branch Destination'),
+        itemsCount: data.items_count,
+        dispatchedBy: profile?.full_name || undefined,
+        notes: data.notes || undefined,
+      });
+    } catch (err) {
+      console.warn('Background WeChat dispatch alert skipped:', err);
+    }
+  });
 
   try {
     revalidatePath('/outbound');

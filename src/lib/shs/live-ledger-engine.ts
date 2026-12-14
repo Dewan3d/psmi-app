@@ -1446,9 +1446,15 @@ const CLOUD_SNAPSHOT_KEYS = {
   SALES_DAILY_ROLLUP: 'sales_analytics_rollup_v1',
 } as const;
 
-// Cloud snapshots in Supabase `shs_snapshots` stay valid up to 60 mins and are
-// explicitly invalidated whenever CRM sync detects changes, Ground Zero updates, or /scan writes.
-const CLOUD_SNAPSHOT_MAX_AGE_MS = 60 * 60 * 1000;
+// Cloud snapshots in Supabase `shs_snapshots` stay valid up to 4 hours and are
+// atomically upserted by auto-sync (every 15 mins) or invalidated on Ground Zero / /scan writes.
+const CLOUD_SNAPSHOT_MAX_AGE_MS = 4 * 60 * 60 * 1000;
+
+export const SECONDARY_CLOUD_SNAPSHOT_KEYS: string[] = [
+  CLOUD_SNAPSHOT_KEYS.HQ_OUTBOUNDS_LOG,
+  CLOUD_SNAPSHOT_KEYS.ANALYTICS_AGGREGATES,
+  CLOUD_SNAPSHOT_KEYS.SALES_DAILY_ROLLUP,
+];
 
 async function readCloudSnapshot<T>(key: string): Promise<T | null> {
   try {
@@ -1542,14 +1548,15 @@ export async function buildLiveBranchLedgerSnapshot(opts?: {
   if (!opts?.forceFresh && inflightSnapshot) {
     return inflightSnapshot;
   }
-  const runner = opts?.forceFresh
-    ? computeLiveBranchLedgerSnapshotInternal().then(async (fresh) => {
-      if (fresh.hasLiveData) {
-        await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.LIVE_BRANCH_SNAPSHOT, fresh);
-      }
-      return fresh;
-    })
-    : getCachedLiveSnapshotData().catch(() => loadOrComputeLiveBranchSnapshot());
+    const runner = opts?.forceFresh
+      ? computeLiveBranchLedgerSnapshotInternal().then(async (fresh) => {
+        if (fresh.hasLiveData) {
+          await writeCloudSnapshot(CLOUD_SNAPSHOT_KEYS.LIVE_BRANCH_SNAPSHOT, fresh);
+          clearLiveLedgerSnapshotCache();
+        }
+        return fresh;
+      })
+      : getCachedLiveSnapshotData().catch(() => loadOrComputeLiveBranchSnapshot());
 
   const promise = runner
     .then((data) => {
