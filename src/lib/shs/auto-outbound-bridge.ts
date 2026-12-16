@@ -624,7 +624,10 @@ export async function processHqAllotmentToPsmi(params: {
     };
   }
 
-  // Keep only eligible warehouse serialized SKUs (so legacy items inside a mixed order never pollute PSMI)
+  // Keep only eligible warehouse serialized SKUs (AC180 + legacy items stay manual / excluded)
+  const excludedAc180Count = uniqueSerialized.filter((it) =>
+    canonicalizeSku(it.sku).includes('AC180')
+  ).length;
   const eligibleSerialized = uniqueSerialized.filter((it) => isEligibleHqOutboundSku(it.sku));
   const eligibleSerials = eligibleSerialized.map((it) => it.serial_number);
 
@@ -1097,6 +1100,9 @@ export async function processHqAllotmentToPsmi(params: {
   }
   if (bundledPv430Added > 0) {
     ptFragments.push(`+${bundledPv430Added} PV430W auto-bundled`);
+  }
+  if (excludedAc180Count > 0) {
+    ptFragments.push(`${excludedAc180Count} AC180 excluded (manual outbound)`);
   }
   const ptNoteSuffix = ptFragments.length > 0 ? ` [${ptFragments.join(', ')}]` : '';
   const modeLabel = isAutoSync ? 'SHS Auto-Outbound' : 'SHS Approved Outbound';
