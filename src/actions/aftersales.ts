@@ -26,6 +26,7 @@ export interface CreateReplacementInput {
   customer_name: string;
   reason: string;
   notes?: string | null;
+  replaced_at?: string | null;
   user_id?: string;
   items: {
     original_serial: string;
@@ -169,18 +170,43 @@ export async function createAftersalesReplacement(
     }
   }
 
-  // 4. Insert replacement record
-  const { data: replacement, error: repError } = await supabase
+  // 4. Insert replacement record (with graceful fallback if replaced_at column not yet migrated)
+  const insertPayload: Record<string, any> = {
+    linked_transaction_id: input.linked_transaction_id || null,
+    customer_name: input.customer_name.trim(),
+    reason: input.reason.trim(),
+    notes: input.notes?.trim() || null,
+    handled_by: auth.user.userId,
+  };
+
+  if (input.replaced_at && input.replaced_at.trim()) {
+    const rawDate = input.replaced_at.trim();
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? new Date(`${rawDate}T12:00:00.000Z`)
+      : new Date(rawDate);
+    if (!Number.isNaN(parsed.getTime())) {
+      insertPayload.replaced_at = parsed.toISOString();
+    }
+  } else {
+    insertPayload.replaced_at = new Date().toISOString();
+  }
+
+  let { data: replacement, error: repError } = await supabase
     .from('aftersales_replacements')
-    .insert({
-      linked_transaction_id: input.linked_transaction_id || null,
-      customer_name: input.customer_name.trim(),
-      reason: input.reason.trim(),
-      notes: input.notes?.trim() || null,
-      handled_by: auth.user.userId,
-    })
+    .insert(insertPayload)
     .select()
     .single();
+
+  if (repError && repError.message?.includes('replaced_at')) {
+    delete insertPayload.replaced_at;
+    const retry = await supabase
+      .from('aftersales_replacements')
+      .insert(insertPayload)
+      .select()
+      .single();
+    replacement = retry.data;
+    repError = retry.error;
+  }
 
   if (repError || !replacement) {
     return { data: null, error: repError?.message || 'Failed to record aftersales replacement' };
@@ -256,25 +282,48 @@ export async function getAftersalesReplacements(filters?: {
 
   const supabase = await createClient();
 
-  let query = supabase
-    .from('aftersales_replacements')
-    .select('*', { count: 'exact' })
-    .order('created_at', { ascending: false });
-
-  if (filters?.from_date) query = query.gte('created_at', filters.from_date);
-  if (filters?.to_date) query = query.lte('created_at', filters.to_date);
-  if (filters?.search) {
-    const safeSearch = sanitizePostgrestTerm(filters.search);
-    if (safeSearch) {
-      query = query.or(`customer_name.ilike.%${safeSearch}%,reason.ilike.%${safeSearch}%`);
-    }
-  }
-
   const limit = filters?.limit || 50;
   const offset = filters?.offset || 0;
-  query = query.range(offset, offset + limit - 1);
+  const safeSearch = filters?.search ? sanitizePostgrestTerm(filters.search) : '';
 
-  const { data: replacements, count, error } = await query;
+  const buildQuery = (useReplacedAt: boolean) => {
+    let q = supabase
+      .from('aftersales_replacements')
+      .select('*', { count: 'exact' });
+
+    if (useReplacedAt) {
+      q = q
+        .order('replaced_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false });
+      if (filters?.from_date && filters?.to_date) {
+        q = q.or(
+          `and(replaced_at.gte.${filters.from_date},replaced_at.lte.${filters.to_date}),and(replaced_at.is.null,created_at.gte.${filters.from_date},created_at.lte.${filters.to_date})`
+        );
+      } else if (filters?.from_date) {
+        q = q.or(`replaced_at.gte.${filters.from_date},and(replaced_at.is.null,created_at.gte.${filters.from_date})`);
+      } else if (filters?.to_date) {
+        q = q.or(`replaced_at.lte.${filters.to_date},and(replaced_at.is.null,created_at.lte.${filters.to_date})`);
+      }
+    } else {
+      q = q.order('created_at', { ascending: false });
+      if (filters?.from_date) q = q.gte('created_at', filters.from_date);
+      if (filters?.to_date) q = q.lte('created_at', filters.to_date);
+    }
+
+    if (safeSearch) {
+      q = q.or(`customer_name.ilike.%${safeSearch}%,reason.ilike.%${safeSearch}%`);
+    }
+
+    return q.range(offset, offset + limit - 1);
+  };
+
+  let { data: replacements, count, error } = await buildQuery(true);
+  if (error && error.message?.includes('replaced_at')) {
+    const fallback = await buildQuery(false);
+    replacements = fallback.data;
+    count = fallback.count;
+    error = fallback.error;
+  }
 
   if (error) {
     return { data: [], total: 0, error: error.message };

@@ -333,19 +333,12 @@ export async function getSoldUnitSalesMap(
 
   for (let i = 0; i < uniqueSns.length; i += CHUNK_SIZE) {
     const chunk = uniqueSns.slice(i, i + CHUNK_SIZE);
-    const [hqRes, shsRes] = await Promise.all([
-      supabase
-        .from('transaction_items')
-        .select(
-          'serial_number, transaction_id, transactions(id, type, route, verified, tracking_number, customer_name, sold_at, created_at)'
-        )
-        .in('serial_number', chunk),
-      supabase
-        .from('shs_sales')
-        .select('order_no, order_date, branch, customer_name, sn')
-        .in('sn', chunk)
-        .order('order_date', { ascending: false }),
-    ]);
+    const hqRes = await supabase
+      .from('transaction_items')
+      .select(
+        'serial_number, transaction_id, transactions(id, type, route, verified, tracking_number, customer_name, sold_at, created_at)'
+      )
+      .in('serial_number', chunk);
 
     const hqCandidates = new Map<string, any[]>();
     for (const row of hqRes.data || []) {
@@ -375,23 +368,6 @@ export async function getSoldUnitSalesMap(
         referenceNo: best.tracking_number || null,
         soldAt: best.sold_at || best.created_at || null,
         channel: isDirectSale ? 'HQ' : 'OUTBOUND',
-      };
-    }
-
-    for (const s of shsRes.data || []) {
-      const sn = String(s.sn || '').trim();
-      if (!sn || result[sn]) continue;
-      const orderDate = s.order_date ? String(s.order_date).slice(0, 10) : null;
-      const branch = s.branch ? String(s.branch).trim() : null;
-      const params = new URLSearchParams({ view: 'sales' });
-      if (branch) params.set('branch', branch);
-      if (orderDate) params.set('anchor', orderDate);
-      result[sn] = {
-        saleHref: `/shs/analytics?${params.toString()}`,
-        customerName: s.customer_name ? String(s.customer_name).trim() : null,
-        referenceNo: s.order_no ? String(s.order_no).trim() : null,
-        soldAt: s.order_date || null,
-        channel: 'SHS',
       };
     }
   }

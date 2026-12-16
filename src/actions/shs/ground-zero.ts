@@ -349,37 +349,8 @@ async function computeLiveSerialsSnapshot(admin: ReturnType<typeof createAdminCl
     });
   }
 
-  // 4. Also merge PSMI inventory_units currently IN_BRANCH (deduplicated by SN)
-  const { data: locRows } = await admin.from('locations').select('id, name, type');
-  const locMap = new Map<string, { name: string; type: string }>();
-  for (const l of locRows || []) locMap.set(l.id, { name: l.name, type: l.type });
-
-  for (let off = 0; ; off += 1000) {
-    const { data } = await admin
-      .from('inventory_units')
-      .select('serial_number, sku, status, location_id')
-      .eq('status', 'IN_BRANCH')
-      .range(off, off + 999);
-    if (!data || data.length === 0) break;
-    for (const u of data) {
-      const sn = String(u.serial_number || '').trim().toUpperCase();
-      if (!sn || sn.startsWith('PENDING-') || latestCustody.has(sn)) continue;
-      const loc = locMap.get(u.location_id);
-      if (!loc || loc.type === 'WAREHOUSE') continue;
-      const brCheck = canonicalizeGroundZeroBranch(loc.name);
-      latestCustody.set(sn, {
-        sn,
-        sku: canonicalizeSku(u.sku),
-        allotTime: '2026-01-01',
-        holder: `${brCheck.branch} Branch`,
-        branch: brCheck.branch,
-        isUnclaimed: brCheck.isUnclaimed,
-        role: 'BRANCH',
-        source: 'PSMI:inventory_units',
-      });
-    }
-    if (data.length < 1000) break;
-  }
+  // 4. Keep Ground Zero 100% isolated on Bluetti CRM / SHS data
+  //    (Do NOT merge PSMI Main Warehouse `inventory_units` into Ground Zero system counts)
 
   // 5. Partition unsold serials into branchSkuMap vs unclaimedList
   const branchSkuMap = new Map<string, NumberedSerialEntry[]>();

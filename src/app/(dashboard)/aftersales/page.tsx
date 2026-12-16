@@ -104,7 +104,15 @@ function NewReplacementModal({
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
 
   // Form Fields
+  const todayLocal = (() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  })();
   const [customerName, setCustomerName] = useState('');
+  const [replacementDate, setReplacementDate] = useState(todayLocal);
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<
@@ -279,6 +287,7 @@ function NewReplacementModal({
         customer_name: customerName.trim(),
         reason: reason.trim(),
         notes: notes.trim() || null,
+        replaced_at: replacementDate || null,
         user_id: profile?.id || '',
         items: items.map((i) => ({
           original_serial: i.original_serial?.trim() || 'N/A',
@@ -466,18 +475,34 @@ function NewReplacementModal({
             </div>
           )}
 
-          {/* Customer Name */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Customer Name <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="text"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder="e.g. Dangote Cement, Chief Adeleke"
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            />
+          {/* Customer Name & Replacement Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Customer Name <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="e.g. Dangote Cement, Chief Adeleke"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Replacement Date <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={replacementDate}
+                  onChange={(e) => setReplacementDate(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 bg-white"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Units to Replace List */}
@@ -1035,7 +1060,7 @@ export default function AftersalesPage() {
                         onClick={() => setExpandedId(isExpanded ? null : rep.id)}
                       >
                         <td className="px-4 py-3.5 text-xs text-slate-600 whitespace-nowrap">
-                          {new Date(rep.created_at).toLocaleDateString('en-GB', {
+                          {new Date(rep.replaced_at || rep.created_at).toLocaleDateString('en-GB', {
                             day: '2-digit',
                             month: 'short',
                             year: 'numeric',
@@ -1112,7 +1137,13 @@ export default function AftersalesPage() {
                                 </div>
                                 <span className="text-[11px] text-slate-400 flex items-center gap-1">
                                   <Clock className="w-3 h-3" />
-                                  Claim logged on {new Date(rep.created_at).toLocaleString('en-GB')}
+                                  Replaced{' '}
+                                  {new Date(rep.replaced_at || rep.created_at).toLocaleDateString('en-GB', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  })}{' '}
+                                  • Logged {new Date(rep.created_at).toLocaleString('en-GB')}
                                 </span>
                               </div>
 

@@ -144,6 +144,7 @@ export interface AftersalesReplacement {
   reason: string;
   notes: string | null;
   handled_by: string;
+  replaced_at?: string | null;
   created_at: string;
 }
 

@@ -130,7 +130,7 @@ const statusConfig: Record<
     icon: Truck,
   },
   IN_BRANCH: {
-    label: 'In Branch',
+    label: 'Sent to Branch',
     bgClass: 'bg-violet-100',
     textClass: 'text-violet-700',
     icon: MapPin,
@@ -340,8 +340,10 @@ export default function SkuDetailClient({
   const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
   const paginatedUnits = units;
 
-  // Active on-hand stock excludes SOLD units so Total in Stock and Low Stock Threshold stay accurate
-  const totalStock = totalUnitsAll - statusBreakdown.SOLD;
+  // Main Warehouse on-hand stock = IN_WAREHOUSE + PENDING_SERIAL (dispatched branch stock tracked separately)
+  const warehouseStock = statusBreakdown.IN_WAREHOUSE + statusBreakdown.PENDING_SERIAL;
+  const dispatchedCount = statusBreakdown.IN_BRANCH;
+  const totalStock = warehouseStock;
   const soldCount = statusBreakdown.SOLD;
   const barcodeValue = product.barcode || product.sku;
 
@@ -379,7 +381,8 @@ export default function SkuDetailClient({
               {product.sku}
             </span>
             <span className="text-sm text-slate-600 tabular-nums">
-              {totalStock} in stock
+              {totalStock} in warehouse
+              {dispatchedCount > 0 ? ` · ${dispatchedCount} sent to branches` : ''}
               {soldCount > 0 ? ` · ${soldCount} sold` : ''}
             </span>
           </div>
@@ -495,9 +498,18 @@ export default function SkuDetailClient({
               <h2 className="text-base font-semibold text-slate-800">
                 Status Breakdown
               </h2>
-              <span className="text-xs text-slate-500">
-                Click any status to filter serials
-              </span>
+              <div className="flex items-center gap-3 text-xs">
+                <span className="text-slate-500">
+                  Click any status to filter serials
+                </span>
+                <Link
+                  href="/shs"
+                  className="text-indigo-600 hover:text-indigo-700 font-medium inline-flex items-center gap-0.5"
+                >
+                  Live branch stock in SHS
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
+              </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               {(Object.entries(statusBreakdown) as [UnitStatus, number][])

@@ -25,6 +25,10 @@ import { syncLiveCrmCustodySnapshot } from '@/lib/shs/live-crm-custody';
 import { normalizeShsBranchName } from '@/lib/shs/branch-aliases';
 import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
 import {
+  runAutoOutboundBridge,
+  type AutoOutboundBridgeSummary,
+} from '@/lib/shs/auto-outbound-bridge';
+import {
   buildLiveBranchLedgerSnapshot,
   clearLiveLedgerSnapshotCache,
   fetchAllParallel,
@@ -69,6 +73,7 @@ export interface AutoSyncSummary {
   staff: { fetched: number; upserted: number; upgradesFlagged: number };
   transfers: { fetched: number; upserted: number; stagedHqOutbounds: number };
   details: { processed: number; itemsInserted: number };
+  autoOutbound?: AutoOutboundBridgeSummary;
   sales: { fetched: number; upserted: number };
   aftersales: { fetched: number; upserted: number };
   custody?: {
@@ -893,6 +898,27 @@ async function runShsAutoSyncWithToken(
       summary.details.processed
     );
 
+    // ── 3B. Automatic Central Warehouse -> Branch Outbound Bridge (SOLE PSMI <-> SHS LINK) ──
+    // Credits branch -> Central Warehouse returns into the CRM Pass-Through Pool first,
+    // then automatically deducts ONLY fresh physical Main Warehouse units & accessories
+    // for completed Central Warehouse -> Branch dispatches (chronological order).
+    let autoOutboundChanged = false;
+    if (Date.now() - runStartedMs < 32_000) {
+      try {
+        const bridgeSummary = await runAutoOutboundBridge(admin, {
+          maxTransfers: 15,
+          deadlineMs: runStartedMs + 34_000,
+        });
+        summary.autoOutbound = bridgeSummary;
+        autoOutboundChanged =
+          bridgeSummary.synced > 0 ||
+          bridgeSummary.passthroughSkipped > 0 ||
+          bridgeSummary.alreadyDispatched > 0;
+      } catch (bridgeErr: any) {
+        console.error('[auto-sync] Non-fatal auto-outbound bridge warning:', bridgeErr?.message || bridgeErr);
+      }
+    }
+
     // ── 4. Sales Orders Sync (Gap-proof catch-up, up to 10 pages x 100) ──
     const allFetchedSales: CrmSaleRecord[] = [];
     const salesPageSize = Math.max(batchSize, 100);
@@ -1129,14 +1155,14 @@ async function runShsAutoSyncWithToken(
       summary.aftersales.upserted
     );
 
-    // ── 6. Live Bluetti CRM Custody Sync (Inventory Management + Staff Inventory Modals) ──
+    // ── 6. Live Bluetti CRM Custody Sync (SHS-only; NEVER mutates PSMI inventory_units) ──
     let custodyUpdated = false;
     if (opts?.includeStaff !== false && Date.now() - runStartedMs < 35_000) {
       try {
         const custodySnap = await syncLiveCrmCustodySnapshot({
           token,
           crmStaff: fetchedCrmStaff,
-          syncInventoryUnits: true,
+          syncInventoryUnits: false,
         });
         custodyUpdated = true;
         summary.custody = {
@@ -1153,24 +1179,24 @@ async function runShsAutoSyncWithToken(
       }
     }
 
-    // ── 7. Replay Live SHS Ledger (Time-budgeted so auto-sync never hits 60s timeout) ──
+    // ── 7. Replay Live SHS Ledger (SHS-only; NEVER mutates PSMI inventory_units) ──
     // CRITICAL: Never delete `live_branch_snapshot_v2` before computing the new one;
     // `buildLiveBranchLedgerSnapshot({ forceFresh: true })` atomically UPSERTS over the old key.
     let ledgerChanged = false;
     try {
       if (Date.now() - runStartedMs < 36_000) {
-        const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: !custodyUpdated });
+        const ledgerRes = await replayLiveShsLedger({ syncInventoryUnits: false });
         ledgerChanged = ledgerRes.walletRowsUpserted > 0 || ledgerRes.staleRowsPruned > 0;
         summary.ledger = {
           asOfIso: ledgerRes.asOfIso,
           postCutoffTransfers: ledgerRes.postCutoffTransfers,
           postCutoffSales: ledgerRes.postCutoffSales,
           walletRowsUpserted: ledgerRes.walletRowsUpserted,
-          inventoryUnitsAligned: ledgerRes.inventoryUnitsUpdated + ledgerRes.inventoryUnitsInserted,
+          inventoryUnitsAligned: 0,
         };
       }
 
-      const needsSnapshotRefresh = custodyUpdated || hasNewDetails || ledgerChanged;
+      const needsSnapshotRefresh = custodyUpdated || hasNewDetails || ledgerChanged || autoOutboundChanged;
       if (needsSnapshotRefresh && Date.now() - runStartedMs < 46_000) {
         // Atomic upsert: users always hit a warm snapshot even during refresh
         await buildLiveBranchLedgerSnapshot({ forceFresh: true }).catch(() => { });

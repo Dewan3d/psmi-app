@@ -267,27 +267,21 @@ export async function submitBranchSendOutAction(input: {
       unitMap.set(u.serial_number.toUpperCase(), { status: u.status, location_id: u.location_id });
     }
 
-    const notFound: string[] = [];
     const wrongBranch: string[] = [];
     const invalidStatus: string[] = [];
 
     for (const sn of uniqueSerials) {
       const u = unitMap.get(sn);
-      if (!u) {
-        notFound.push(sn);
-      } else if (u.location_id !== input.fromLocationId) {
+      // SHS-only CRM serials are allowed to move via branch /scan wallet events
+      // even when they do not exist in PSMI Main Warehouse `inventory_units`.
+      if (!u) continue;
+      if (u.location_id !== input.fromLocationId) {
         wrongBranch.push(sn);
       } else if (u.status !== 'IN_BRANCH' && u.status !== 'IN_WAREHOUSE' && u.status !== 'DAMAGED_REPAIR') {
         invalidStatus.push(`${sn} (${u.status})`);
       }
     }
 
-    if (notFound.length > 0) {
-      return {
-        success: false,
-        message: `Serial(s) not found in PSMI inventory: ${notFound.slice(0, 5).join(', ')}`,
-      };
-    }
     if (wrongBranch.length > 0) {
       return {
         success: false,

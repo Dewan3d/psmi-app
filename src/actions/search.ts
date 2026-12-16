@@ -133,19 +133,12 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
     const linkedSalesMap = new Map<string, LinkedSaleInfo>();
 
     if (soldSerials.length > 0) {
-      const [hqItemsRes, shsSalesRes] = await Promise.all([
-        supabase
-          .from('transaction_items')
-          .select(
-            'serial_number, transaction_id, transactions(id, type, route, verified, tracking_number, customer_name, sold_at, created_at)'
-          )
-          .in('serial_number', soldSerials),
-        supabase
-          .from('shs_sales')
-          .select('order_no, order_date, branch, customer_name, sn')
-          .in('sn', soldSerials)
-          .order('order_date', { ascending: false }),
-      ]);
+      const hqItemsRes = await supabase
+        .from('transaction_items')
+        .select(
+          'serial_number, transaction_id, transactions(id, type, route, verified, tracking_number, customer_name, sold_at, created_at)'
+        )
+        .in('serial_number', soldSerials);
 
       // Group HQ outbound transactions per serial, preferring latest verified B2B/B2C sale
       const hqCandidates = new Map<string, any[]>();
@@ -176,19 +169,6 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
             verified: Boolean(best.verified),
           });
         }
-      }
-
-      // Fallback to Bluetti SHS sales if no HQ B2B/B2C sale found
-      for (const s of shsSalesRes.data || []) {
-        const sn = String(s.sn || '').trim();
-        if (!sn || linkedSalesMap.has(sn)) continue;
-        linkedSalesMap.set(sn, {
-          kind: 'SHS',
-          orderNo: String(s.order_no || '').trim(),
-          branch: s.branch ? String(s.branch).trim() : null,
-          customerName: s.customer_name ? String(s.customer_name).trim() : null,
-          orderDate: s.order_date ? String(s.order_date).slice(0, 10) : null,
-        });
       }
     }
 

@@ -312,7 +312,8 @@ function resolveProductSkuForDb(
 export async function replayLiveShsLedger(opts?: {
   syncInventoryUnits?: boolean;
 }): Promise<LiveLedgerReplayResult> {
-  const syncInventoryUnits = opts?.syncInventoryUnits !== false;
+  // Default FALSE: SHS ledger replay stays strictly inside SHS tables and never writes to PSMI inventory_units
+  const syncInventoryUnits = opts?.syncInventoryUnits === true;
   const admin = createAdminClient();
 
   const { data: gzConfig } = await admin
@@ -2798,7 +2799,8 @@ async function computeHqOutboundsLogInternal(): Promise<{
     const alreadyDispatched =
       txnNotes.some((n) => n.includes(allotNo)) ||
       syncStatus === 'SYNCED' ||
-      syncStatus === 'ALREADY_DISPATCHED';
+      syncStatus === 'ALREADY_DISPATCHED' ||
+      syncStatus === 'PASSTHROUGH_SKIPPED';
     const isUnmappedBranch = !toBranch || toBranch === 'Other';
     const isEmptyOrder = unitsCount === 0 && partsCount === 0;
     const hasIssue = isUnmappedBranch || isEmptyOrder;

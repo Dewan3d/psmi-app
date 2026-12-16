@@ -100,13 +100,16 @@ export default function InventoryCatalogueClient({
     return map;
   }, [selectedLocationId, initialLocationSkuStock]);
 
-  // Display stock with location adjustments and unified total available
+  // Display stock with location adjustments.
+  // Main Warehouse Available = in_warehouse + pending_serial (does NOT inflate with dispatched branch stock).
   const displayStock = useMemo(() => {
+    const selectedLoc = locations.find((l) => l.id === selectedLocationId);
+    const isSpecificBranch = selectedLoc?.type === 'BRANCH';
     return stockSummary.map((item) => {
       if (!locationStockMap) {
         return {
           ...item,
-          total_available: item.in_warehouse + item.in_branch + item.pending_serial,
+          total_available: item.in_warehouse + item.pending_serial,
         };
       }
       const locCounts = locationStockMap.get(item.sku) || {
@@ -119,10 +122,12 @@ export default function InventoryCatalogueClient({
         in_warehouse: locCounts.in_warehouse,
         in_branch: locCounts.in_branch,
         pending_serial: locCounts.pending_serial,
-        total_available: locCounts.in_warehouse + locCounts.in_branch + locCounts.pending_serial,
+        total_available: isSpecificBranch
+          ? locCounts.in_branch
+          : locCounts.in_warehouse + locCounts.pending_serial,
       };
     });
-  }, [stockSummary, locationStockMap]);
+  }, [stockSummary, locationStockMap, locations, selectedLocationId]);
 
   // Filtered SKUs based on search and category
   const filteredStock = useMemo(() => {
@@ -472,13 +477,13 @@ export default function InventoryCatalogueClient({
                       In Warehouse
                     </th>
                     <th className="text-center text-xs font-medium text-slate-500 uppercase tracking-wider p-4 pb-3">
-                      In Branch
+                      Sent to Branches
                     </th>
                     <th className="text-center text-xs font-medium text-slate-500 uppercase tracking-wider p-4 pb-3">
                       Pending Serials
                     </th>
                     <th className="text-center text-xs font-medium text-slate-500 uppercase tracking-wider p-4 pb-3">
-                      Total Available
+                      Warehouse Available
                     </th>
                     <th className="text-center text-xs font-medium text-slate-500 uppercase tracking-wider p-4 pb-3">
                       Actions
@@ -487,7 +492,7 @@ export default function InventoryCatalogueClient({
                 </thead>
                 <tbody className="divide-y divide-slate-50">
                   {paginatedStock.map((item) => {
-                    const availableCount = (item as any).total_available ?? (item.in_warehouse + item.in_branch + item.pending_serial);
+                    const availableCount = (item as any).total_available ?? (item.in_warehouse + item.pending_serial);
                     return (
                       <tr
                         key={item.sku}

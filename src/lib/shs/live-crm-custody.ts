@@ -473,8 +473,9 @@ export async function syncLiveCrmCustodySnapshot(opts: {
     console.error('[live-crm-custody] Failed persisting snapshot:', snapErr.message);
   }
 
-  // 6. Optional: align `inventory_units` branch locations for all active CRM serials
-  if (opts.syncInventoryUnits !== false && finalDevices.length > 0) {
+  // 6. Legacy opt-in only (default FALSE): SHS CRM custody stays strictly in `crm_live_custody_v1`
+  //    and NEVER mutates PSMI Main Warehouse `inventory_units`.
+  if (opts.syncInventoryUnits === true && finalDevices.length > 0) {
     try {
       const locs = locsRes.data || [];
       const locByNorm = new Map<string, string>();

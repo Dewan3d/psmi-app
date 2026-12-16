@@ -134,16 +134,14 @@ export async function getSalesSummary(filters?: {
     .from('transactions')
     .select('id, route, created_at, verified, transaction_items(count)')
     .eq('type', 'OUTBOUND')
-    .eq('verified', true);
+    .eq('verified', true)
+    .in('route', filters?.route ? [filters.route] : ['B2B', 'B2C']);
 
   if (filters?.from_date) {
     query = query.gte('created_at', filters.from_date);
   }
   if (filters?.to_date) {
     query = query.lte('created_at', filters.to_date);
-  }
-  if (filters?.route) {
-    query = query.eq('route', filters.route);
   }
 
   const { data: transactions, error } = await query;
@@ -213,7 +211,7 @@ export async function getLowStockAlerts(): Promise<{
 
   for (const row of summaryRows || []) {
     everInboundedSkus.add(row.sku);
-    if (row.status === 'IN_WAREHOUSE') {
+    if (row.status === 'IN_WAREHOUSE' || row.status === 'PENDING_SERIAL') {
       skuWarehouseCounts[row.sku] = (skuWarehouseCounts[row.sku] || 0) + (row.count || 0);
     }
   }

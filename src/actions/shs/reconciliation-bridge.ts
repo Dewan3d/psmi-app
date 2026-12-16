@@ -15,8 +15,15 @@ import { requireAccess } from '@/lib/auth/require-access';
 import { createOutboundTransaction } from '@/actions/outbound';
 import { createInboundByQuantity } from '@/actions/inbound';
 import { resolvePsmiLocationName } from '@/lib/shs/branch-aliases';
-import { isEligibleHqOutboundTransfer } from '@/lib/shs/ground-zero-engine';
+import { isEligibleHqOutboundTransfer, canonicalizeSku } from '@/lib/shs/ground-zero-engine';
 import { invalidateShsCloudSnapshots } from '@/lib/shs/live-ledger-engine';
+import {
+  getPassthroughPoolSnapshot,
+  processHqAllotmentToPsmi,
+  recordIncomingCentralWarehousePassthroughs,
+  type PassthroughLedgerEntry,
+  type PassthroughPoolBalanceRow,
+} from '@/lib/shs/auto-outbound-bridge';
 import { revalidatePath } from 'next/cache';
 import fs from 'fs';
 import path from 'path';
@@ -35,7 +42,13 @@ export interface PartShortage {
 export interface ApproveAllotmentResult {
   success: boolean;
   message: string;
-  status?: 'SYNCED' | 'ALREADY_DISPATCHED' | 'SKIPPED' | 'ERROR';
+  status?:
+    | 'SYNCED'
+    | 'ALREADY_DISPATCHED'
+    | 'PASSTHROUGH_SKIPPED'
+    | 'NEEDS_REVIEW'
+    | 'SKIPPED'
+    | 'ERROR';
   needsInboundConfirmation?: boolean;
   shortages?: PartShortage[];
 }
@@ -916,14 +929,17 @@ export async function approveUnmatchedAllotmentAction(
     }
 
     const admin = createAdminClient();
+    await recordIncomingCentralWarehousePassthroughs(admin);
     const { data: locations } = await admin.from('locations').select('id, name, type');
 
-    return await processSingleHqAllotmentToPsmi({
+    return await processHqAllotmentToPsmi({
       admin,
       allotNo,
       actorUserId: auth.user.userId,
       autoInboundMissingParts,
       locations: locations || [],
+      isAutoSync: false,
+      enforcePassthroughGuard: true,
     });
   } catch (err: any) {
     return { success: false, status: 'ERROR', message: err.message || 'Approval execution failed' };
@@ -1173,6 +1189,7 @@ export async function bulkApproveOutboundsAction(input: {
   }
 
   const admin = createAdminClient();
+  await recordIncomingCentralWarehousePassthroughs(admin);
   const { data: locations } = await admin.from('locations').select('id, name, type');
   const locList = locations || [];
 
@@ -1183,15 +1200,17 @@ export async function bulkApproveOutboundsAction(input: {
 
   for (const allotNo of input.allotNos) {
     try {
-      const res = await processSingleHqAllotmentToPsmi({
+      const res = await processHqAllotmentToPsmi({
         admin,
         allotNo,
         actorUserId: auth.user.userId,
         autoInboundMissingParts: input.autoInboundMissingParts,
         locations: locList,
+        isAutoSync: false,
         skipRevalidate: true,
+        enforcePassthroughGuard: true,
       });
-      if (res.success && res.status === 'ALREADY_DISPATCHED') {
+      if (res.success && (res.status === 'ALREADY_DISPATCHED' || res.status === 'PASSTHROUGH_SKIPPED')) {
         alreadyDispatched += 1;
       } else if (res.success) {
         synced += 1;
@@ -1215,5 +1234,74 @@ export async function bulkApproveOutboundsAction(input: {
   }
 
   return { ok: true, synced, alreadyDispatched, failed, failures };
+}
+
+// ── CRM Pass-Through Pool Overview & Admin Adjustment ────────
+export async function getPassthroughPoolOverviewAction(): Promise<{
+  ok: boolean;
+  tableReady: boolean;
+  balances: PassthroughPoolBalanceRow[];
+  recentEntries: PassthroughLedgerEntry[];
+  error?: string;
+}> {
+  const auth = await requireAccess({
+    roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'BRANCH_STAFF', 'VIEWER'],
+    actionName: 'getPassthroughPoolOverview',
+    resourceTable: 'crm_hq_passthrough_ledger',
+  });
+  if (!auth.ok) {
+    return { ok: false, tableReady: false, balances: [], recentEntries: [], error: auth.error };
+  }
+
+  const admin = createAdminClient();
+  const snap = await getPassthroughPoolSnapshot(admin);
+  return {
+    ok: true,
+    tableReady: snap.tableReady,
+    balances: snap.balances,
+    recentEntries: snap.recentEntries,
+  };
+}
+
+export async function adjustPassthroughPoolAction(input: {
+  sku: string;
+  quantity: number;
+  reason?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const auth = await requireAccess({
+    roles: ['ADMIN'],
+    actionName: 'adjustPassthroughPool',
+    resourceTable: 'crm_hq_passthrough_ledger',
+    resourceId: input.sku,
+    logSuccess: true,
+  });
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const cleanSku = canonicalizeSku(input.sku);
+  const qty = Math.floor(Number(input.quantity) || 0);
+  if (!cleanSku || qty <= 0) {
+    return { ok: false, error: 'Valid SKU and positive quantity are required.' };
+  }
+
+  const admin = createAdminClient();
+  const nowIso = new Date().toISOString();
+  const adjustRef = `ADMIN-ADJ-${Date.now()}`;
+  const { error } = await admin.from('crm_hq_passthrough_ledger').insert({
+    allot_no: adjustRef,
+    sku: cleanSku,
+    direction: 'ADJUST',
+    quantity: qty,
+    allot_time: nowIso,
+    source_branch: 'Central Warehouse',
+    target_branch: 'Main Warehouse (Physical Inbound)',
+    notes: input.reason?.trim() || 'Cleared by Admin (physically shelved into Main Warehouse)',
+  });
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidatePath('/shs/outbounds');
+  return { ok: true };
 }
 
