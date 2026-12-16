@@ -656,6 +656,21 @@ export async function processHqAllotmentToPsmi(params: {
   });
   const freshSerials = freshSerialized.map((it) => it.serial_number);
 
+  // Auto-bundle 2 x PV430W for every fresh M170 (ASTAR1) dispatched from Main Warehouse.
+  // (Freezers are already tracked in Bluetti CRM allotments, so we do NOT auto-add Freezers here.)
+  const freshM170Count = freshSerialized.filter((it) =>
+    canonicalizeSku(it.sku).includes('ASTAR')
+  ).length;
+  let bundledPv430Added = 0;
+  if (freshM170Count > 0) {
+    const requiredPv430 = freshM170Count * 2;
+    const existingPv430 = requestedPartsBySku.get('PV430W') || 0;
+    if (existingPv430 < requiredPv430) {
+      bundledPv430Added = requiredPv430 - existingPv430;
+      requestedPartsBySku.set('PV430W', requiredPv430);
+    }
+  }
+
   // Pass-Through Guard Layer 2: Accessory CRM Pass-Through Pool (FIFO)
   const passthroughDebits: Array<{ sku: string; qty: number }> = [];
   const netFreshPartsBySku = new Map<string, number>();
@@ -901,6 +916,12 @@ export async function processHqAllotmentToPsmi(params: {
   }
 
   // Execute deductions on Main Warehouse `inventory_units`
+  // CRITICAL: Never run `.update({ serial_number: realSn })` directly on a PENDING_SERIAL row
+  // because `transaction_items.serial_number` references `inventory_units.serial_number` (FK)
+  // without ON UPDATE CASCADE! Instead use a safe 3-step conversion:
+  //   1. Insert real serial in `inventory_units`
+  //   2. Repoint placeholder's INBOUND `transaction_items` row -> real serial
+  //   3. Delete the old placeholder row from `inventory_units`
   const nowIso = new Date().toISOString();
   const unitsToInsert: Array<{
     serial_number: string;
@@ -914,17 +935,73 @@ export async function processHqAllotmentToPsmi(params: {
   for (const [sku, missingSns] of missingBySku.entries()) {
     const placeholders = placeholdersBySku.get(sku) || [];
     const convertCount = Math.min(placeholders.length, missingSns.length);
-    for (let idx = 0; idx < convertCount; idx++) {
-      await admin
-        .from('inventory_units')
-        .update({
-          serial_number: missingSns[idx],
-          status: 'IN_BRANCH',
-          location_id: toBranchLoc.id,
-          updated_at: nowIso,
-        })
-        .eq('serial_number', placeholders[idx]);
+
+    if (convertCount > 0) {
+      const batchToCreate = missingSns.slice(0, convertCount).map((sn) => ({
+        serial_number: sn,
+        sku,
+        location_id: toBranchLoc.id,
+        status: 'IN_BRANCH' as const,
+        upload_date: nowIso,
+        updated_at: nowIso,
+      }));
+
+      for (let i = 0; i < batchToCreate.length; i += 200) {
+        const { error: insErr } = await admin
+          .from('inventory_units')
+          .upsert(batchToCreate.slice(i, i + 200), {
+            onConflict: 'serial_number',
+            ignoreDuplicates: false,
+          });
+        if (insErr) {
+          if (isAutoSync) {
+            await admin
+              .from('shs_transfers')
+              .update({ psmi_sync_status: 'NEEDS_REVIEW' })
+              .eq('allot_no', allotNo);
+          }
+          return {
+            success: false,
+            status: isAutoSync ? 'NEEDS_REVIEW' : 'ERROR',
+            message: `Failed inserting converted serials for ${sku} (#${allotNo}): ${insErr.message}`,
+          };
+        }
+      }
+
+      // Repoint each placeholder's INBOUND transaction_items FK -> real serial, then delete placeholder
+      const placeholdersToDelete: string[] = [];
+      for (let idx = 0; idx < convertCount; idx++) {
+        const ph = placeholders[idx];
+        const realSn = missingSns[idx];
+        const { error: repointErr } = await admin
+          .from('transaction_items')
+          .update({ serial_number: realSn })
+          .eq('serial_number', ph);
+        if (!repointErr) {
+          placeholdersToDelete.push(ph);
+        } else {
+          console.error(
+            `[auto-outbound-bridge] Failed repointing placeholder ${ph} -> ${realSn}:`,
+            repointErr.message
+          );
+        }
+      }
+
+      for (let i = 0; i < placeholdersToDelete.length; i += 200) {
+        const { error: delErr } = await admin
+          .from('inventory_units')
+          .delete()
+          .in('serial_number', placeholdersToDelete.slice(i, i + 200))
+          .eq('status', 'PENDING_SERIAL');
+        if (delErr) {
+          console.error(
+            `[auto-outbound-bridge] Non-fatal placeholder cleanup warning (${allotNo}):`,
+            delErr.message
+          );
+        }
+      }
     }
+
     for (let idx = convertCount; idx < missingSns.length; idx++) {
       unitsToInsert.push({
         serial_number: missingSns[idx],
@@ -939,28 +1016,49 @@ export async function processHqAllotmentToPsmi(params: {
 
   if (existingWarehouseToMove.length > 0) {
     for (let i = 0; i < existingWarehouseToMove.length; i += 200) {
-      await admin
+      const { error: moveErr } = await admin
         .from('inventory_units')
         .update({ status: 'IN_BRANCH', location_id: toBranchLoc.id, updated_at: nowIso })
         .in('serial_number', existingWarehouseToMove.slice(i, i + 200));
+      if (moveErr) {
+        return {
+          success: false,
+          status: 'ERROR',
+          message: `Failed moving warehouse serials for #${allotNo}: ${moveErr.message}`,
+        };
+      }
     }
   }
 
   if (unitsToInsert.length > 0) {
     for (let i = 0; i < unitsToInsert.length; i += 200) {
-      await admin
+      const { error: upErr } = await admin
         .from('inventory_units')
         .upsert(unitsToInsert.slice(i, i + 200), { onConflict: 'serial_number', ignoreDuplicates: true });
+      if (upErr) {
+        return {
+          success: false,
+          status: 'ERROR',
+          message: `Failed upserting new serials for #${allotNo}: ${upErr.message}`,
+        };
+      }
     }
   }
 
   const allPartSerials = Array.from(partSerialsBySku.values()).flat();
   if (allPartSerials.length > 0) {
     for (let i = 0; i < allPartSerials.length; i += 200) {
-      await admin
+      const { error: partErr } = await admin
         .from('inventory_units')
         .update({ status: 'IN_BRANCH', location_id: toBranchLoc.id, updated_at: nowIso })
         .in('serial_number', allPartSerials.slice(i, i + 200));
+      if (partErr) {
+        return {
+          success: false,
+          status: 'ERROR',
+          message: `Failed moving accessory parts for #${allotNo}: ${partErr.message}`,
+        };
+      }
     }
   }
 
@@ -997,7 +1095,10 @@ export async function processHqAllotmentToPsmi(params: {
   if (ptPartsCount > 0) {
     ptFragments.push(`${ptPartsCount} pass-through accessory qty`);
   }
-  const ptNoteSuffix = ptFragments.length > 0 ? ` [${ptFragments.join(', ')} bypassed]` : '';
+  if (bundledPv430Added > 0) {
+    ptFragments.push(`+${bundledPv430Added} PV430W auto-bundled`);
+  }
+  const ptNoteSuffix = ptFragments.length > 0 ? ` [${ptFragments.join(', ')}]` : '';
   const modeLabel = isAutoSync ? 'SHS Auto-Outbound' : 'SHS Approved Outbound';
 
   const { data: txn, error: txnErr } = await admin
@@ -1028,13 +1129,32 @@ export async function processHqAllotmentToPsmi(params: {
     serial_number: sn,
     sale_price: null,
   }));
+  let itemsInsertFailed: string | null = null;
   for (let i = 0; i < itemRows.length; i += 400) {
     const { error: itemErr } = await admin
       .from('transaction_items')
       .insert(itemRows.slice(i, i + 400));
     if (itemErr) {
+      itemsInsertFailed = itemErr.message;
       console.error(`[auto-outbound-bridge] transaction_items insert error (${allotNo}):`, itemErr.message);
+      break;
     }
+  }
+
+  if (itemsInsertFailed) {
+    // Never leave an empty 0-item transaction marked SYNCED!
+    await admin.from('transactions').delete().eq('id', txn.id);
+    if (isAutoSync) {
+      await admin
+        .from('shs_transfers')
+        .update({ psmi_sync_status: 'NEEDS_REVIEW' })
+        .eq('allot_no', allotNo);
+    }
+    return {
+      success: false,
+      status: isAutoSync ? 'NEEDS_REVIEW' : 'ERROR',
+      message: `Aborted outbound #${allotNo} because transaction_items insert failed: ${itemsInsertFailed}`,
+    };
   }
 
   await admin
