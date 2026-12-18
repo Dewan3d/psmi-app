@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireAccess } from '@/lib/auth/require-access';
 
 export type GlobalSearchResultItem = {
@@ -74,22 +75,53 @@ export async function performGlobalSearch(rawQuery: string): Promise<GlobalSearc
     return emptyResponse;
   }
 
-  const supabase = (await createClient()) as any;
+  let supabase: any;
+  try {
+    supabase = createAdminClient();
+  } catch {
+    supabase = (await createClient()) as any;
+  }
+
+  const upperQuery = safeQuery.toUpperCase();
 
   try {
-    // 1. Search Products / SKUs
+    // 1. Search Products / SKUs (~80 rows, instant)
     const productsPromise = supabase
       .from('products')
       .select('sku, model_name, category_badge, cost_price, retail_price')
       .or(`sku.ilike.%${safeQuery}%,model_name.ilike.%${safeQuery}%`)
       .limit(6);
 
-    // 2. Search Serial Numbers
-    const serialsPromise = supabase
-      .from('inventory_units')
-      .select('serial_number, sku, status, locations(name), products(model_name)')
-      .ilike('serial_number', `%${safeQuery}%`)
-      .limit(6);
+    // 2. Search Serial Numbers — Primary Key B-tree range scan first (<2ms!), excluding
+    //    internal PENDING-* and NS-* placeholders; fallback to substring only for 4+ char tail searches.
+    const serialsPromise = (async () => {
+      const { data: prefixRows, error: prefixErr } = await supabase
+        .from('inventory_units')
+        .select('serial_number, sku, status, locations(name), products(model_name)')
+        .gte('serial_number', upperQuery)
+        .lt('serial_number', `${upperQuery}\uffff`)
+        .not('serial_number', 'like', 'PENDING-%')
+        .not('serial_number', 'like', 'NS-%')
+        .order('serial_number', { ascending: true })
+        .limit(6);
+
+      if (!prefixErr && prefixRows && prefixRows.length > 0) {
+        return { data: prefixRows, error: null };
+      }
+
+      // Only run substring fallback if user typed 4+ chars (e.g. last 6 digits of a serial)
+      if (safeQuery.length >= 4) {
+        return supabase
+          .from('inventory_units')
+          .select('serial_number, sku, status, locations(name), products(model_name)')
+          .ilike('serial_number', `%${safeQuery}%`)
+          .not('serial_number', 'like', 'PENDING-%')
+          .not('serial_number', 'like', 'NS-%')
+          .limit(6);
+      }
+
+      return { data: [], error: null };
+    })();
 
     // 3. Search Transactions (Inbound, Outbound, Sales)
     const txnsPromise = (async () => {

@@ -9,7 +9,7 @@
 // quick jumps (e.g., View Sale beside SOLD serials).
 // ============================================================
 
-import { useState, useEffect, useRef, useTransition } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -20,18 +20,43 @@ import {
   Truck,
   ArrowUpRight,
 } from 'lucide-react';
-import { performGlobalSearch, GlobalSearchResponse, GlobalSearchResultItem } from '@/actions/search';
+import type { GlobalSearchResponse, GlobalSearchResultItem } from '@/actions/search';
+
+const SEARCH_CACHE_TTL_MS = 30_000;
+const SEARCH_CACHE_MAX_ENTRIES = 50;
+const searchResultCache = new Map<string, { data: GlobalSearchResponse; ts: number }>();
+
+function getCachedSearch(key: string): GlobalSearchResponse | null {
+  const hit = searchResultCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > SEARCH_CACHE_TTL_MS) {
+    searchResultCache.delete(key);
+    return null;
+  }
+  return hit.data;
+}
+
+function setCachedSearch(key: string, data: GlobalSearchResponse) {
+  if (searchResultCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+    const oldestKey = searchResultCache.keys().next().value;
+    if (oldestKey) searchResultCache.delete(oldestKey);
+  }
+  searchResultCache.set(key, { data, ts: Date.now() });
+}
 
 export default function GlobalSearchBar() {
   const router = useRouter();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<GlobalSearchResponse | null>(null);
+  const [resultQuery, setResultQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
+  const [isLoading, setIsLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef<number>(0);
 
   // Flattened items list for keyboard navigation
   const allItems: GlobalSearchResultItem[] = results
@@ -66,25 +91,79 @@ export default function GlobalSearchBar() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Debounced search
+  // Debounced, cancellable GET search (aborts stale requests immediately on new keystrokes)
   useEffect(() => {
     const trimmed = query.trim();
+
+    // Always abort any previous in-flight request the instant the query changes
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+
     if (trimmed.length < 2) {
+      requestIdRef.current += 1;
+      setIsLoading(false);
       setResults(null);
+      setResultQuery('');
       setSelectedIndex(-1);
       return;
     }
 
-    const timer = setTimeout(() => {
-      startTransition(async () => {
-        const res = await performGlobalSearch(trimmed);
-        setResults(res);
+    const cacheKey = trimmed.toLowerCase();
+    const cached = getCachedSearch(cacheKey);
+    if (cached) {
+      requestIdRef.current += 1;
+      setResults(cached);
+      setResultQuery(trimmed);
+      setIsLoading(false);
+      setIsOpen(true);
+      setSelectedIndex(-1);
+      return;
+    }
+
+    const reqId = ++requestIdRef.current;
+    setIsLoading(true);
+
+    const timer = setTimeout(async () => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const res = await fetch(`/api/read/search?q=${encodeURIComponent(trimmed)}`, {
+          method: 'GET',
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) throw new Error(`Search failed (${res.status})`);
+        const data = (await res.json()) as GlobalSearchResponse;
+
+        if (reqId !== requestIdRef.current) return;
+        setCachedSearch(cacheKey, data);
+        setResults(data);
+        setResultQuery(trimmed);
         setIsOpen(true);
         setSelectedIndex(-1);
-      });
-    }, 200);
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        console.error('Global search error:', err);
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setIsLoading(false);
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+        }
+      }
+    }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+    };
   }, [query]);
 
   function navigateTo(href: string) {
@@ -144,15 +223,22 @@ export default function GlobalSearchBar() {
         />
 
         <div className="absolute right-2.5 flex items-center gap-1">
-          {isPending ? (
+          {isLoading ? (
             <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
           ) : query ? (
             <button
               type="button"
               aria-label="Clear search"
               onClick={() => {
+                if (abortRef.current) {
+                  abortRef.current.abort();
+                  abortRef.current = null;
+                }
+                requestIdRef.current += 1;
                 setQuery('');
                 setResults(null);
+                setResultQuery('');
+                setIsLoading(false);
                 setIsOpen(false);
                 inputRef.current?.focus();
               }}
@@ -174,10 +260,10 @@ export default function GlobalSearchBar() {
           {/* Header */}
           <div className="px-4 py-2.5 bg-slate-50/80 flex items-center justify-between text-xs text-slate-600 font-medium">
             <span>
-              {isPending
+              {isLoading
                 ? 'Searching…'
                 : results
-                  ? `${results.totalCount} result${results.totalCount === 1 ? '' : 's'} for "${query}"`
+                  ? `${results.totalCount} result${results.totalCount === 1 ? '' : 's'} for "${resultQuery || query}"`
                   : 'Searching…'}
             </span>
             <span className="text-[11px] text-slate-500 hidden sm:inline">
@@ -187,7 +273,7 @@ export default function GlobalSearchBar() {
 
           <div className="overflow-y-auto flex-1 p-2 space-y-3">
             {/* Empty State */}
-            {!isPending && results && results.totalCount === 0 && (
+            {!isLoading && results && results.totalCount === 0 && (
               <div className="py-8 text-center px-4">
                 <Search className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                 <p className="text-sm font-semibold text-slate-800">No results found</p>
